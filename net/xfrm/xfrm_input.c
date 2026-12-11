@@ -16,6 +16,7 @@
 #include <linux/netdevice.h>
 #include <linux/percpu.h>
 #include <net/dst.h>
+#include <net/eesp.h>
 #include <net/ip.h>
 #include <net/xfrm.h>
 #include <net/ip_tunnels.h>
@@ -158,6 +159,11 @@ int xfrm_parse_spi(struct sk_buff *skb, u8 nexthdr, __be32 *spi, __be32 *seq)
 		hlen = sizeof(struct ip_esp_hdr);
 		offset = offsetof(struct ip_esp_hdr, spi);
 		offset_seq = offsetof(struct ip_esp_hdr, seq_no);
+		break;
+	case IPPROTO_EESP:
+		hlen = sizeof(struct ip_eesp_hdr) + sizeof(struct ip_eesp_peer_hdr);
+		offset = offsetof(struct ip_eesp_hdr, spi);
+		offset_seq = sizeof(struct ip_eesp_hdr) + offsetof(struct ip_eesp_peer_hdr, seq_no);
 		break;
 	case IPPROTO_COMP:
 		if (!pskb_may_pull(skb, sizeof(struct ip_comp_hdr)))
@@ -514,7 +520,7 @@ int xfrm_input(struct sk_buff *skb, int nexthdr, __be32 spi, int encap_type)
 			async = 1;
 			seq = XFRM_SKB_CB(skb)->seq.input.low;
 			xfrm_sub_state_lock(x);
-			sx = xfrm_sub_state_get(x);
+			sx = xfrm_sub_state_get(x, x->id.proto);
 			if (!sx) {
 				XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
 				goto drop_unlock;
@@ -539,7 +545,7 @@ int xfrm_input(struct sk_buff *skb, int nexthdr, __be32 spi, int encap_type)
 								 x->type->proto);
 
 					xfrm_sub_state_lock(x);
-					sx = xfrm_sub_state_get(x);
+					sx = xfrm_sub_state_get(x, x->id.proto);
 					if (!sx) {
 						XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
 						goto drop_unlock;
@@ -667,14 +673,26 @@ process:
 			xfrm_dev_state_update_stats(x);
 		xfrm_sub_state_lock(x);
 
-		sx = xfrm_sub_state_get(x);
+		sx = xfrm_sub_state_get(x, x->id.proto);
 		if (!sx) {
 			XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
 			goto drop_unlock;
 		}
 
-		if (x->props.flags & XFRM_STATE_ESN)
+		if (x->id.proto == IPPROTO_EESP) {
+			/*
+			 * EESP transmits the full 64 bit sequence number in the
+			 * peer header, so use the value from the wire. The high
+			 * part must not be derived from the local state as it is
+			 * done for ESP with ESN.
+			 */
+			u64 seq64 = eesp_parse_seq(skb);
+
+			seq = cpu_to_be32((u32)seq64);
+			seq_hi = cpu_to_be32(seq64 >> 32);
+		} else if (x->props.flags & XFRM_STATE_ESN) {
 			seq_hi = htonl(xfrm_replay_seqhi(sx, seq));
+		}
 
 		XFRM_SKB_CB(skb)->seq.input.low = seq;
 		XFRM_SKB_CB(skb)->seq.input.hi = seq_hi;
@@ -707,7 +725,7 @@ process:
 			/* We need to refetch the sx pointer because we
 			 * left the RCU critical section.
 			 */
-			sx = xfrm_sub_state_get(x);
+			sx = xfrm_sub_state_get(x, x->id.proto);
 			if (!sx) {
 				XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
 				goto drop_unlock;
@@ -737,7 +755,7 @@ resume:
 			goto drop_unlock;
 		}
 
-		xfrm_replay_advance(x, sx, seq);
+		xfrm_replay_advance(x, sx, skb, seq);
 
 		sx->curlbt.bytes += skb->len;
 		sx->curlbt.packets++;
