@@ -1,0 +1,74 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _NET_ESP_H
+#define _NET_ESP_H
+
+#include <linux/byteorder/generic.h>
+#include <linux/kconfig.h>
+#include <linux/skbuff.h>
+#include <uapi/linux/ip.h>
+
+struct xfrm_state;
+
+/* EESP uses an IV of 8 bytes. */
+#define EESP_IV_SIZE	8
+
+static inline struct ip_eesp_hdr *ip_eesp_hdr(const struct sk_buff *skb)
+{
+	return (struct ip_eesp_hdr *)skb_transport_header(skb);
+}
+
+struct eesp_info {
+	struct	ip_eesp_hdr *eesph;
+	__be64	seqno;
+	int	tfclen;
+	int	tailen;
+	int	plen;
+	int	clen;
+	int	len;
+	int	nfrags;
+	__u8	proto;
+	bool	inplace;
+};
+
+#if IS_ENABLED(CONFIG_XFRM_EESP)
+/*
+ * Get the 64 bit sequence number from the EESP peer header. EESP
+ * transmits the full sequence number on every packet, so the receiver
+ * must use the value from the wire and must not derive the high part
+ * from the local state (as it is done for ESP with ESN).
+ *
+ * This is a static inline to make it available to the xfrm input path
+ * even if the EESP protocol is not built.
+ */
+static inline u64 eesp_parse_seq(struct sk_buff *skb)
+{
+	struct ip_eesp_peer_hdr *ph;
+
+	ph = (struct ip_eesp_peer_hdr *)(skb_transport_header(skb) +
+					 sizeof(struct ip_eesp_hdr));
+
+	return ((u64)be32_to_cpu(ph->seq_hi) << 32) | be32_to_cpu(ph->seq_no);
+}
+#else
+/*
+ * Without CONFIG_XFRM_EESP there is no EESP protocol and no EESP state
+ * can be created, so this is never called.
+ */
+static inline u64 eesp_parse_seq(struct sk_buff *skb)
+{
+	return 0;
+}
+#endif
+
+int eesp_output_head(struct xfrm_state *x, struct sk_buff *skb, struct eesp_info *eesp);
+int eesp_output_tail(struct xfrm_state *x, struct sk_buff *skb, struct eesp_info *eesp);
+int eesp_input_done2(struct sk_buff *skb, int err);
+int eesp6_output_head(struct xfrm_state *x, struct sk_buff *skb, struct eesp_info *eesp);
+int eesp6_output_tail(struct xfrm_state *x, struct sk_buff *skb, struct eesp_info *eesp);
+int eesp6_input_done2(struct sk_buff *skb, int err);
+int eesp_init_aead(struct xfrm_state *x, struct netlink_ext_ack *extack);
+void eesp_destroy(struct xfrm_state *x);
+int eesp_input(struct xfrm_state *x, struct sk_buff *skb);
+int eesp_output(struct xfrm_state *x, struct sk_buff *skb);
+
+#endif

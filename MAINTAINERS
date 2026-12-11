@@ -19666,20 +19666,24 @@ Q:	https://patchwork.kernel.org/project/ipsec/list/
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/klassert/ipsec.git
 T:	git git://git.kernel.org/pub/scm/linux/kernel/git/klassert/ipsec-next.git
 F:	Documentation/networking/xfrm/
+F:	include/net/eesp.h
 F:	include/net/xfrm.h
 F:	include/uapi/linux/xfrm.h
 F:	net/ipv4/ah4.c
+F:	net/ipv4/eesp4.c
 F:	net/ipv4/esp4*
 F:	net/ipv4/ip_vti.c
 F:	net/ipv4/ipcomp.c
 F:	net/ipv4/xfrm*
 F:	net/ipv6/ah6.c
+F:	net/ipv6/eesp6.c
 F:	net/ipv6/esp6*
 F:	net/ipv6/ip6_vti.c
 F:	net/ipv6/ipcomp6.c
 F:	net/ipv6/xfrm*
 F:	net/key/
 F:	net/xfrm/
+F:	net/xfrm/xfrm_eesp.c
 F:	net/xfrm/xfrm_esp.c
 F:	tools/testing/selftests/net/ipsec.c
 
