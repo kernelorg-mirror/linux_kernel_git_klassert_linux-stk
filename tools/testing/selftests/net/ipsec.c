@@ -36,6 +36,11 @@
 
 #include "kselftest.h"
 
+/* IPPROTO_EESP is not in the libc headers yet. */
+#ifndef IPPROTO_EESP
+#define IPPROTO_EESP	49
+#endif
+
 #define printk(fmt, ...)						\
 	ksft_print_msg("%d[%u] " fmt "\n", getpid(), __LINE__, ##__VA_ARGS__)
 
@@ -103,6 +108,10 @@ struct xfrm_key_entry xfrm_key_entries[] = {
 	{"hmac(sha384)", 384},
 	{"cbc(blowfish)", 448},
 	{"hmac(sha512)", 512},
+	{"rfc4106(gcm(aes))", 160},
+	{"rfc4309(ccm(aes))", 152},
+	{"rfc4543(gcm(aes))", 160},
+	{"rfc7539esp(chacha20,poly1305)", 288},
 	{"rfc4106(gcm(aes))-128", 160},
 	{"rfc4543(gcm(aes))-128", 160},
 	{"rfc4309(ccm(aes))-128", 152},
@@ -543,8 +552,32 @@ struct xfrm_desc {
 	char		c_algo[ALGO_LEN];
 	char		ae_algo[ALGO_LEN];
 	unsigned int	icv_len;
+	unsigned int	iv_len;
 	/* unsigned key_len; */
 };
+
+/*
+ * AEAD algorithms that can be used with ESP and with EESP. The ICV
+ * length is in bits, the IV length is in bytes.
+ *
+ * EESP requires an AEAD with an 8 byte IV. The algorithms with a
+ * different IV length can only be used with ESP.
+ */
+struct xfrm_aead_desc {
+	char		*ae_algo;
+	unsigned int	icv_len;
+	unsigned int	iv_len;
+};
+
+static struct xfrm_aead_desc ae_list[] = {
+	{ "rfc4106(gcm(aes))",			128, 8 },
+	{ "rfc4309(ccm(aes))",			128, 8 },
+	{ "rfc4543(gcm(aes))",			128, 8 },
+	{ "rfc7539esp(chacha20,poly1305)",	128, 8 },
+};
+
+/* EESP requires an AEAD with an 8 byte IV. */
+#define EESP_IV_LEN	8
 
 enum msg_type {
 	MSG_ACK		= 0,
@@ -900,6 +933,18 @@ static int xfrm_state_pack_algo(struct nlmsghdr *nh, size_t req_sz,
 				return -1;
 		}
 		break;
+	case IPPROTO_EESP:
+		if (!aelen || alen || elen || clen) {
+			printk("BUG: buggy eesp desc");
+			return -1;
+		}
+		alg.u.aead.alg_icv_len = desc->icv_len;
+		strncpy(alg.u.aead.alg_name, desc->ae_algo, ALGO_LEN - 1);
+		if (xfrm_fill_key(desc->ae_algo, alg.u.aead.alg_key,
+					sizeof(alg.buf), &alg.u.aead.alg_key_len))
+			return -1;
+		type = XFRMA_ALG_AEAD;
+		break;
 	default:
 		printk("BUG: unknown proto in desc");
 		return -1;
@@ -958,6 +1003,21 @@ static int xfrm_state_add(int xfrm_sock, uint32_t seq, uint32_t spi,
 
 	if (xfrm_state_pack_algo(&req.nh, sizeof(req), desc))
 		return -1;
+
+	if (desc->proto == IPPROTO_EESP) {
+		struct xfrm_replay_state_esn replay_esn = {
+			.replay_window = 32,
+			.bmp_len = 1,
+		};
+
+		/*
+		 * EESP only supports 64 bit sequence numbers, so the SA
+		 * needs the ESN replay state.
+		 */
+		if (rtattr_pack(&req.nh, sizeof(req), XFRMA_REPLAY_ESN_VAL,
+				&replay_esn, sizeof(replay_esn)))
+			return -1;
+	}
 
 	if (send(xfrm_sock, &req, req.nh.nlmsg_len, 0) < 0) {
 		pr_err("send()");
@@ -1078,13 +1138,13 @@ static int xfrm_set(int xfrm_sock, uint32_t *seq,
 	err = xfrm_state_add(xfrm_sock, (*seq)++, gen_spi(src), src, dst, desc);
 	if (err) {
 		printk("Failed to add xfrm state");
-		return -1;
+		return err;
 	}
 
 	err = xfrm_state_add(xfrm_sock, (*seq)++, gen_spi(src), dst, src, desc);
 	if (err) {
 		printk("Failed to add xfrm state");
-		return -1;
+		return err;
 	}
 
 	/* Check dumps for XFRM_MSG_GETSA */
@@ -1749,12 +1809,47 @@ static int xfrm_spdinfo_attrs(int xfrm_sock, uint32_t *seq)
 	return KSFT_PASS;
 }
 
+/*
+ * Check if the error from the xfrm state add means that the kernel does
+ * not support the algorithm with this protocol. The test is skipped in
+ * that case.
+ */
+static bool xfrm_alg_unsupported(int err, struct xfrm_desc *desc)
+{
+	if (err == -ENOENT) {
+		printk("The algorithm %s is not available", desc->ae_algo);
+		return true;
+	}
+
+	if (desc->proto != IPPROTO_EESP)
+		return false;
+
+	switch (err) {
+	case -EOPNOTSUPP:
+	case -EPROTONOSUPPORT:
+		printk("The kernel has no EESP support");
+		return true;
+	case -EINVAL:
+		if (desc->iv_len != EESP_IV_LEN) {
+			printk("EESP requires an AEAD with an %d byte IV, but %s has %u bytes",
+			       EESP_IV_LEN, desc->ae_algo, desc->iv_len);
+			return true;
+		}
+		/* The kernel has no EESP support. */
+		printk("The kernel has no EESP support");
+		return true;
+	}
+
+	return false;
+}
+
 static int child_serv(int xfrm_sock, uint32_t *seq,
 		unsigned int nr, int cmd_fd, void *buf, struct xfrm_desc *desc)
 {
 	struct in_addr src, dst, tunsrc, tundst;
 	struct test_desc msg;
 	int ret = KSFT_FAIL;
+	int err;
 
 	src = inet_makeaddr(INADDR_B, child_ip(nr));
 	dst = inet_makeaddr(INADDR_B, grchild_ip(nr));
@@ -1781,8 +1876,13 @@ static int child_serv(int xfrm_sock, uint32_t *seq,
 	msg.type = MSG_XFRM_ADD;
 	memcpy(&msg.body.xfrm_desc, desc, sizeof(*desc));
 	write_msg(cmd_fd, &msg, 1);
-	if (xfrm_set(xfrm_sock, seq, src, dst, tunsrc, tundst, desc)) {
+	err = xfrm_set(xfrm_sock, seq, src, dst, tunsrc, tundst, desc);
+	if (err) {
 		printk("failed to set xfrm");
+		if (xfrm_alg_unsupported(err, desc)) {
+			ret = KSFT_SKIP;
+			goto cleanup;
+		}
 		goto delete;
 	}
 
@@ -2069,7 +2169,22 @@ static int write_desc(int proto, int test_desc_fd,
 	return __write_desc(test_desc_fd, &desc);
 }
 
-int proto_list[] = { IPPROTO_AH, IPPROTO_COMP, IPPROTO_ESP };
+static int write_desc_ae(int proto, int test_desc_fd,
+		struct xfrm_aead_desc *ae)
+{
+	struct xfrm_desc desc = {};
+
+	desc.type = CREATE_TUNNEL;
+	desc.proto = proto;
+	desc.icv_len = ae->icv_len;
+	desc.iv_len = ae->iv_len;
+
+	strncpy(desc.ae_algo, ae->ae_algo, ALGO_LEN - 1);
+
+	return __write_desc(test_desc_fd, &desc);
+}
+
+int proto_list[] = { IPPROTO_AH, IPPROTO_COMP, IPPROTO_ESP, IPPROTO_EESP };
 char *ah_list[] = {
 	"digest_null", "hmac(md5)", "hmac(sha1)", "hmac(sha256)",
 	"hmac(sha384)", "hmac(sha512)", "xcbc(aes)", "cmac(aes)"
@@ -2086,17 +2201,10 @@ char *e_list[] = {
 	"cbc(blowfish)", "cbc(aes)", "cbc(serpent)", "cbc(camellia)",
 	"cbc(twofish)", "rfc3686(ctr(aes))"
 };
-char *ae_list[] = {
-#if 0
-	/* not implemented */
-	"rfc4106(gcm(aes))", "rfc4309(ccm(aes))", "rfc4543(gcm(aes))",
-	"rfc7539esp(chacha20,poly1305)"
-#endif
-};
 
 const unsigned int proto_plan = ARRAY_SIZE(ah_list) + ARRAY_SIZE(comp_list) \
 				+ (ARRAY_SIZE(ah_list) * ARRAY_SIZE(e_list)) \
-				+ ARRAY_SIZE(ae_list);
+				+ ARRAY_SIZE(ae_list) + ARRAY_SIZE(ae_list);
 
 static int write_proto_plan(int fd, int proto)
 {
@@ -2126,7 +2234,13 @@ static int write_proto_plan(int fd, int proto)
 			}
 		}
 		for (i = 0; i < ARRAY_SIZE(ae_list); i++) {
-			if (write_desc(proto, fd, 0, 0, 0, ae_list[i]))
+			if (write_desc_ae(proto, fd, &ae_list[i]))
+				return -1;
+		}
+		break;
+	case IPPROTO_EESP:
+		for (i = 0; i < ARRAY_SIZE(ae_list); i++) {
+			if (write_desc_ae(proto, fd, &ae_list[i]))
 				return -1;
 		}
 		break;
@@ -2264,6 +2378,9 @@ static int check_results(void)
 		switch (tr.res) {
 		case KSFT_PASS:
 			result = ksft_test_result_pass;
+			break;
+		case KSFT_SKIP:
+			result = ksft_test_result_skip;
 			break;
 		case KSFT_FAIL:
 		default:
