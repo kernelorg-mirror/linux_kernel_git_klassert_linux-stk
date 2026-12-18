@@ -590,7 +590,7 @@ int eesp_output(struct xfrm_state *x, struct sk_buff *skb)
 	eesph->flags = IP_EESP_FLAG_ESP | IP_EESP_VERSION_0;
 	eesph->optlen = 0;
 	/* The session id identifies the per CPU sub SA. */
-	eesph->session_id = raw_smp_processor_id();
+	eesph->session_id = cpu_to_be16(raw_smp_processor_id());
 	eesph->spi = x->id.spi;
 
 	/* EESP peer header */
