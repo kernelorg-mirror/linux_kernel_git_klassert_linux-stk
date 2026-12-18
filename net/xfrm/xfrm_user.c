@@ -944,7 +944,7 @@ static int xfrm_update_ae_params(struct xfrm_state *x, struct nlattr **attrs,
 		if (x->id.proto == IPPROTO_EESP) {
 			for_each_possible_cpu(cpu) {
 				sx = per_cpu_ptr(rsx->psx, cpu);
-				for (i = 0; i < XFRM_MAX_SUB_STATES; i++) {
+				for (i = 0; i < x->subsa.max; i++) {
 					p = xfrm_replay_state_get(&sx[i]);
 					pp = xfrm_preplay_state_get(&sx[i]);
 
@@ -973,7 +973,7 @@ static int xfrm_update_ae_params(struct xfrm_state *x, struct nlattr **attrs,
 		if (x->id.proto == IPPROTO_EESP) {
 			for_each_possible_cpu(cpu) {
 				sx = per_cpu_ptr(rsx->psx, cpu);
-				for (i = 0; i < XFRM_MAX_SUB_STATES; i++) {
+				for (i = 0; i < x->subsa.max; i++) {
 					sx[i].curlbt.bytes = ltime->bytes;
 					sx[i].curlbt.packets = ltime->packets;
 				}

@@ -187,7 +187,7 @@ enum xfrm_replay_mode {
 	XFRM_REPLAY_MODE_ESN,
 };
 
-#define XFRM_MAX_SUB_STATES 1
+#define XFRM_MAX_SUB_STATES 1024
 
 struct xfrm_lifetime {
 	__u64	add_time;

@@ -641,7 +641,7 @@ static void xfrm_state_gc_destroy(struct xfrm_state *x)
 
 		for_each_possible_cpu(cpu) {
 			sx = per_cpu_ptr(rsx->psx, cpu);
-			for (i = 0; i < XFRM_MAX_SUB_STATES; i++) {
+			for (i = 0; i < x->subsa.max; i++) {
 				if (sx[i].xfrag.page)
 					put_page(sx[i].xfrag.page);
 			}
