@@ -48,12 +48,14 @@ u32 xfrm_replay_seqhi(struct xfrm_sub_state *sx, __be32 net_seq)
 }
 EXPORT_SYMBOL(xfrm_replay_seqhi);
 
-static void xfrm_replay_notify_bmp(struct xfrm_state *x, int event);
-static void xfrm_replay_notify_esn(struct xfrm_state *x, int event);
+static void xfrm_replay_notify_bmp(struct xfrm_state *x,
+				   struct xfrm_sub_state *sx, int event);
+static void xfrm_replay_notify_esn(struct xfrm_state *x,
+				   struct xfrm_sub_state *sx, int event);
 
-void xfrm_replay_notify(struct xfrm_state *x, int event)
+void xfrm_replay_notify(struct xfrm_state *x, struct xfrm_sub_state *sx,
+			int event)
 {
-	struct xfrm_sub_state *sx = xfrm_sub_state_get(x, x->id.proto);
 	struct km_event c = {};
 	/* we send notify messages in case
 	 *  1. we updated on of the sequence numbers, and the seqno difference
@@ -72,10 +74,10 @@ void xfrm_replay_notify(struct xfrm_state *x, int event)
 	case XFRM_REPLAY_MODE_LEGACY:
 		break;
 	case XFRM_REPLAY_MODE_BMP:
-		xfrm_replay_notify_bmp(x, event);
+		xfrm_replay_notify_bmp(x, sx, event);
 		return;
 	case XFRM_REPLAY_MODE_ESN:
-		xfrm_replay_notify_esn(x, event);
+		xfrm_replay_notify_esn(x, sx, event);
 		return;
 	}
 
@@ -135,7 +137,7 @@ static int __xfrm_replay_overflow(struct xfrm_state *x,
 			return err;
 		}
 		if (xfrm_aevent_is_on(net))
-			xfrm_replay_notify(x, XFRM_REPLAY_UPDATE);
+			xfrm_replay_notify(x, sx, XFRM_REPLAY_UPDATE);
 	}
 
 	return err;
@@ -215,7 +217,7 @@ void xfrm_replay_advance(struct xfrm_state *x, struct xfrm_sub_state *sx,
 
 out:
 	if (xfrm_aevent_is_on(xs_net(x)))
-		xfrm_replay_notify(x, XFRM_REPLAY_UPDATE);
+		xfrm_replay_notify(x, sx, XFRM_REPLAY_UPDATE);
 }
 
 static int xfrm_replay_overflow_bmp(struct xfrm_state *x,
@@ -237,7 +239,7 @@ static int xfrm_replay_overflow_bmp(struct xfrm_state *x,
 			return err;
 		}
 		if (xfrm_aevent_is_on(net))
-			xfrm_replay_notify(x, XFRM_REPLAY_UPDATE);
+			xfrm_replay_notify(x, sx, XFRM_REPLAY_UPDATE);
 	}
 
 	return err;
@@ -331,9 +333,9 @@ static void xfrm_replay_advance_bmp(struct xfrm_sub_state *sx, __be32 net_seq)
 	replay_esn->bmp[nr] |= (1U << bitnr);
 }
 
-static void xfrm_replay_notify_bmp(struct xfrm_state *x, int event)
+static void xfrm_replay_notify_bmp(struct xfrm_state *x,
+				   struct xfrm_sub_state *sx, int event)
 {
-	struct xfrm_sub_state *sx = xfrm_sub_state_get(x, x->id.proto);
 	struct km_event c = {};
 	struct xfrm_replay_state_esn *replay_esn;
 	struct xfrm_replay_state_esn *preplay_esn;
@@ -394,9 +396,9 @@ static void xfrm_replay_notify_bmp(struct xfrm_state *x, int event)
 	}
 }
 
-static void xfrm_replay_notify_esn(struct xfrm_state *x, int event)
+static void xfrm_replay_notify_esn(struct xfrm_state *x,
+				   struct xfrm_sub_state *sx, int event)
 {
-	struct xfrm_sub_state *sx = xfrm_sub_state_get(x, x->id.proto);
 	u32 seq_diff, oseq_diff;
 	struct km_event c = {};
 	struct xfrm_replay_state_esn *replay_esn;
@@ -500,7 +502,7 @@ static int xfrm_replay_overflow_esn(struct xfrm_state *x,
 			}
 		}
 		if (xfrm_aevent_is_on(net))
-			xfrm_replay_notify(x, XFRM_REPLAY_UPDATE);
+			xfrm_replay_notify(x, sx, XFRM_REPLAY_UPDATE);
 	}
 
 	return err;
@@ -804,7 +806,7 @@ static int xfrm_replay_overflow_offload(struct xfrm_state *x,
 		sx->replay.oseq = oseq;
 
 		if (xfrm_aevent_is_on(net))
-			xfrm_replay_notify(x, XFRM_REPLAY_UPDATE);
+			xfrm_replay_notify(x, sx, XFRM_REPLAY_UPDATE);
 	}
 
 	return err;
@@ -846,7 +848,7 @@ static int xfrm_replay_overflow_offload_bmp(struct xfrm_state *x,
 		}
 
 		if (xfrm_aevent_is_on(net))
-			xfrm_replay_notify(x, XFRM_REPLAY_UPDATE);
+			xfrm_replay_notify(x, sx, XFRM_REPLAY_UPDATE);
 	}
 
 	return err;
@@ -900,7 +902,7 @@ static int xfrm_replay_overflow_offload_esn(struct xfrm_state *x,
 		xfrm_dev_state_advance_esn(x);
 
 		if (xfrm_aevent_is_on(net))
-			xfrm_replay_notify(x, XFRM_REPLAY_UPDATE);
+			xfrm_replay_notify(x, sx, XFRM_REPLAY_UPDATE);
 	}
 
 	return err;
@@ -980,7 +982,8 @@ int xfrm_init_replay(struct xfrm_state *x, struct netlink_ext_ack *extack)
 	int err;
 
 	xfrm_sub_state_lock_bh(x);
-	sx = xfrm_sub_state_get(x, x->id.proto);
+	sx = xfrm_sub_state_get(x, x->id.proto,
+				(u16)raw_smp_processor_id());
 	err = __xfrm_init_replay(x, sx, extack);
 	xfrm_sub_state_unlock_bh(x);
 	return err;

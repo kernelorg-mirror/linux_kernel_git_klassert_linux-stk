@@ -775,7 +775,8 @@ out:
 
 static void xfrm_replay_timer_handler(struct timer_list *t);
 
-struct xfrm_sub_state *xfrm_sub_state_get(struct xfrm_state *x, __u8 proto)
+struct xfrm_sub_state *xfrm_sub_state_get(struct xfrm_state *x, __u8 proto,
+					  __u16 session_id)
 {
 	struct xfrm_sub_state_rcu *rsx;
 	struct xfrm_sub_state *sxa;
@@ -791,8 +792,11 @@ struct xfrm_sub_state *xfrm_sub_state_get(struct xfrm_state *x, __u8 proto)
 		/* The caller holds the sub state lock, which disables
 		 * preemption for EESP. Use the CPU local pointer.
 		 */
+		if (session_id >= x->subsa.max)
+			return NULL;
+
 		sxa = this_cpu_ptr(rsx->psx);
-		sx = &sxa[0];
+		sx = &sxa[session_id];
 
 	} else {
 		sx = rsx->sx;
@@ -802,7 +806,8 @@ struct xfrm_sub_state *xfrm_sub_state_get(struct xfrm_state *x, __u8 proto)
 }
 EXPORT_SYMBOL(xfrm_sub_state_get);
 
-const struct xfrm_sub_state *xfrm_sub_state_get_const(const struct xfrm_state *x, __u8 proto)
+const struct xfrm_sub_state *xfrm_sub_state_get_const(const struct xfrm_state *x,
+						      __u8 proto, __u16 session_id)
 {
 	struct xfrm_sub_state_rcu *rsx;
 	struct xfrm_sub_state *sxa;
@@ -818,8 +823,11 @@ const struct xfrm_sub_state *xfrm_sub_state_get_const(const struct xfrm_state *x
 		/* The caller holds the sub state lock, which disables
 		 * preemption for EESP. Use the CPU local pointer.
 		 */
+		if (session_id >= x->subsa.max)
+			return NULL;
+
 		sxa = this_cpu_ptr(rsx->psx);
-		sx = &sxa[0];
+		sx = &sxa[session_id];
 
 	} else {
 		sx = rsx->sx;
@@ -2198,7 +2206,7 @@ static int xfrm_prepare_sub_state(struct xfrm_state *x, struct xfrm_state *orig)
 	unsigned int seq;
 
 	xfrm_sub_state_lock_bh(orig);
-	sx = xfrm_sub_state_get(orig, orig->id.proto);
+	sx = xfrm_sub_state_get(orig, orig->id.proto, 0);
 	if (!sx) {
 		xfrm_sub_state_unlock_bh(orig);
 		return -ENOENT;
@@ -2600,7 +2608,7 @@ out:
 		if (READ_ONCE(x1->curlft.use_time)) {
 			struct xfrm_sub_state *sx;
 
-			sx = xfrm_sub_state_get(x1, x1->id.proto);
+			sx = xfrm_sub_state_get(x1, x1->id.proto, 0);
 			if (sx)
 				__xfrm_state_check_expire(x1, sx);
 		}
@@ -3177,6 +3185,7 @@ EXPORT_SYMBOL(xfrm_state_walk_done);
 static void xfrm_replay_timer_handler(struct timer_list *t)
 {
 	struct xfrm_state *x = container_of(t, struct xfrm_state, rtimer);
+	struct xfrm_sub_state *sx;
 	unsigned int seq;
 	u8 state;
 
@@ -3185,6 +3194,12 @@ static void xfrm_replay_timer_handler(struct timer_list *t)
 
 	xfrm_sub_state_lock_bh(x);
 
+	sx = xfrm_sub_state_get(x, x->id.proto, 0);
+	if (!sx) {
+		xfrm_sub_state_unlock_bh(x);
+		return;
+	}
+
 	do {
 		seq = read_seqbegin(&x->slock);
 		state = x->km.state;
@@ -3192,7 +3207,7 @@ static void xfrm_replay_timer_handler(struct timer_list *t)
 
 	if (state == XFRM_STATE_VALID) {
 		if (xfrm_aevent_is_on(xs_net(x))) {
-			xfrm_replay_notify(x, XFRM_REPLAY_TIMEOUT);
+			xfrm_replay_notify(x, sx, XFRM_REPLAY_TIMEOUT);
 		} else {
 			write_seqlock(&x->slock);
 			x->xflags |= XFRM_TIME_DEFER;

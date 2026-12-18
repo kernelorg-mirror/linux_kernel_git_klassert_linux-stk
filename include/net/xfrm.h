@@ -842,6 +842,16 @@ struct xfrm_skb_cb {
 
 #define XFRM_SKB_CB(__skb) ((struct xfrm_skb_cb *)&((__skb)->cb[0]))
 
+struct eesp_skb_cb {
+	struct xfrm_skb_cb xfrm;
+	union {
+		void *tmp;
+		__u16 session_id;
+	};
+};
+
+#define EESP_SKB_CB(__skb) ((struct eesp_skb_cb *)&((__skb)->cb[0]))
+
 /*
  * This structure is used by the afinfo prepare_input/prepare_output functions
  * to transmit header information to the mode input/output functions.
@@ -1828,8 +1838,10 @@ void xfrm_state_walk_init(struct xfrm_state_walk *walk, u8 proto,
 int xfrm_state_walk(struct net *net, struct xfrm_state_walk *walk,
 		    int (*func)(struct xfrm_state *, int, void*), void *);
 void xfrm_state_walk_done(struct xfrm_state_walk *walk, struct net *net);
-struct xfrm_sub_state *xfrm_sub_state_get(struct xfrm_state *x, __u8 proto);
-const struct xfrm_sub_state *xfrm_sub_state_get_const(const struct xfrm_state *x, __u8 proto);
+struct xfrm_sub_state *xfrm_sub_state_get(struct xfrm_state *x, __u8 proto,
+					  __u16 session_id);
+const struct xfrm_sub_state *xfrm_sub_state_get_const(const struct xfrm_state *x,
+						      __u8 proto, __u16 session_id);
 int xfrm_sub_state_alloc(struct xfrm_state *x, __u8 proto, struct nlattr *rta);
 struct xfrm_state *xfrm_state_alloc(struct net *net);
 void xfrm_state_free(struct xfrm_state *x);
@@ -2125,7 +2137,8 @@ void xfrm_replay_advance(struct xfrm_state *x, struct xfrm_sub_state *sx,
 			 struct sk_buff *skb, __be32 net_seq);
 int xfrm_replay_check(struct xfrm_state *x, struct xfrm_sub_state *sx,
 		      struct sk_buff *skb, __be32 net_seq);
-void xfrm_replay_notify(struct xfrm_state *x, int event);
+void xfrm_replay_notify(struct xfrm_state *x, struct xfrm_sub_state *sx,
+			int event);
 int xfrm_replay_overflow(struct xfrm_state *x, struct xfrm_sub_state *sx,
 			 struct sk_buff *skb);
 int xfrm_replay_recheck(struct xfrm_state *x, struct xfrm_sub_state *sx,

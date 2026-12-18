@@ -1293,7 +1293,7 @@ static int copy_to_user_state(struct xfrm_state *x, struct xfrm_usersa_info *p)
 		 */
 		preempt_disable();
 	}
-	sx = xfrm_sub_state_get(x, x->id.proto);
+	sx = xfrm_sub_state_get(x, x->id.proto, 0);
 
 	if (!sx) {
 		err = -ENOENT;
@@ -1540,7 +1540,7 @@ static int copy_to_user_state_extra(struct xfrm_state *x,
 	int ret = 0;
 
 	xfrm_dev_state_update_stats(x);
-	sx = xfrm_sub_state_get(x, x->id.proto);
+	sx = xfrm_sub_state_get(x, x->id.proto, 0);
 	if (!sx) {
 		ret = -ENOENT;
 		goto out;
@@ -2876,7 +2876,7 @@ static inline unsigned int xfrm_aevent_msgsize(struct xfrm_state *x)
 		lockdep_assert_held(&x->lock);
 	else
 		preempt_disable();
-	sx = xfrm_sub_state_get(x, x->id.proto);
+	sx = xfrm_sub_state_get(x, x->id.proto, 0);
 	replay_size = sx && x->repl_mode != XFRM_REPLAY_MODE_LEGACY ?
 			      xfrm_replay_state_esn_len(sx->replay_esn) :
 			      sizeof(struct xfrm_replay_state);
@@ -2925,7 +2925,7 @@ static int build_aevent(struct sk_buff *skb, struct xfrm_state *x, const struct 
 	if (x->id.proto == IPPROTO_EESP)
 		preempt_disable();
 
-	sx = xfrm_sub_state_get(x, x->id.proto);
+	sx = xfrm_sub_state_get(x, x->id.proto, 0);
 	if (!sx) {
 		err = -ENOENT;
 		goto out_preempt;
@@ -3104,7 +3104,7 @@ static int xfrm_new_ae(struct sk_buff *skb, struct nlmsghdr *nlh,
 	}
 
 	xfrm_sub_state_lock_bh(x);
-	sx = xfrm_sub_state_get(x, x->id.proto);
+	sx = xfrm_sub_state_get(x, x->id.proto, 0);
 
 	if (sx)
 		err = xfrm_replay_verify_len(sx->replay_esn, re, extack);
@@ -4305,7 +4305,7 @@ static inline unsigned int xfrm_sa_len(struct xfrm_state *x)
 		lockdep_assert_held(&x->lock);
 	else
 		preempt_disable();
-	sx = xfrm_sub_state_get(x, x->id.proto);
+	sx = xfrm_sub_state_get(x, x->id.proto, 0);
 	if (x->aead)
 		l += nla_total_size(aead_len(x->aead));
 	if (x->aalg) {

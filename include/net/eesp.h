@@ -49,12 +49,22 @@ static inline u64 eesp_parse_seq(struct sk_buff *skb)
 
 	return ((u64)be32_to_cpu(ph->seq_hi) << 32) | be32_to_cpu(ph->seq_no);
 }
+
+static inline u16 eesp_parse_session_id(struct sk_buff *skb)
+{
+	return be16_to_cpu(ip_eesp_hdr(skb)->session_id);
+}
 #else
 /*
  * Without CONFIG_XFRM_EESP there is no EESP protocol and no EESP state
  * can be created, so this is never called.
  */
 static inline u64 eesp_parse_seq(struct sk_buff *skb)
+{
+	return 0;
+}
+
+static inline u16 eesp_parse_session_id(struct sk_buff *skb)
 {
 	return 0;
 }

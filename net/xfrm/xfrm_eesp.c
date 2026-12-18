@@ -23,13 +23,6 @@
 
 #include <linux/highmem.h>
 
-struct eesp_skb_cb {
-	struct xfrm_skb_cb xfrm;
-	void *tmp;
-};
-
-#define EESP_SKB_CB(__skb) ((struct eesp_skb_cb *)&((__skb)->cb[0]))
-
 /*
  * Allocate an AEAD request structure with extra space for SG and IV.
  *
@@ -363,7 +356,8 @@ int eesp_output_head(struct xfrm_state *x, struct sk_buff *skb, struct eesp_info
 
 			xfrm_sub_state_lock_bh(x);
 
-			sx = xfrm_sub_state_get(x, x->id.proto);
+			sx = xfrm_sub_state_get(x, x->id.proto,
+						(u16)raw_smp_processor_id());
 			if (!sx) {
 				xfrm_sub_state_unlock_bh(x);
 				return -ENOENT;
@@ -475,7 +469,8 @@ int eesp_output_tail(struct xfrm_state *x, struct sk_buff *skb, struct eesp_info
 
 		xfrm_sub_state_lock_bh(x);
 
-		sx = xfrm_sub_state_get(x, x->id.proto);
+		sx = xfrm_sub_state_get(x, x->id.proto,
+					(u16)raw_smp_processor_id());
 		if (!sx) {
 			xfrm_sub_state_unlock_bh(x);
 			err = -ENOENT;
@@ -721,6 +716,7 @@ int eesp_input_done2(struct sk_buff *skb, int err)
 {
 	struct xfrm_state *x = xfrm_input_state(skb);
 	struct xfrm_offload *xo = xfrm_offload(skb);
+	u16 session_id = eesp_parse_session_id(skb);
 	/* Tunnel mode uses optimized format: no payload info header.
 	 * Transport/BEET mode uses full format with payload info header.
 	 */
@@ -731,6 +727,7 @@ int eesp_input_done2(struct sk_buff *skb, int err)
 
 	if (!xo || !(xo->flags & CRYPTO_DONE))
 		kfree(EESP_SKB_CB(skb)->tmp);
+	EESP_SKB_CB(skb)->session_id = session_id;
 
 	if (unlikely(err))
 		goto out;

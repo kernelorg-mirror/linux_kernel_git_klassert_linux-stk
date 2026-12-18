@@ -482,6 +482,7 @@ int xfrm_input(struct sk_buff *skb, int nexthdr, __be32 spi, int encap_type)
 	xfrm_address_t *daddr;
 	u32 mark = skb->mark;
 	u8 xfrm_proto = nexthdr;
+	u16 session_id = 0;
 	unsigned int family = AF_UNSPEC;
 	int decaps = 0;
 	int async = 0;
@@ -520,7 +521,9 @@ int xfrm_input(struct sk_buff *skb, int nexthdr, __be32 spi, int encap_type)
 			async = 1;
 			seq = XFRM_SKB_CB(skb)->seq.input.low;
 			xfrm_sub_state_lock(x);
-			sx = xfrm_sub_state_get(x, x->id.proto);
+			if (x->id.proto == IPPROTO_EESP)
+				session_id = EESP_SKB_CB(skb)->session_id;
+			sx = xfrm_sub_state_get(x, x->id.proto, session_id);
 			if (!sx) {
 				XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
 				goto drop_unlock;
@@ -545,7 +548,10 @@ int xfrm_input(struct sk_buff *skb, int nexthdr, __be32 spi, int encap_type)
 								 x->type->proto);
 
 					xfrm_sub_state_lock(x);
-					sx = xfrm_sub_state_get(x, x->id.proto);
+					if (x->id.proto == IPPROTO_EESP)
+						session_id = eesp_parse_session_id(skb);
+					sx = xfrm_sub_state_get(x, x->id.proto,
+								session_id);
 					if (!sx) {
 						XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
 						goto drop_unlock;
@@ -647,6 +653,8 @@ int xfrm_input(struct sk_buff *skb, int nexthdr, __be32 spi, int encap_type)
 		}
 
 process:
+		if (x->id.proto == IPPROTO_EESP)
+			session_id = eesp_parse_session_id(skb);
 		do {
 			seql = read_seqbegin(&x->slock);
 			stat = 0;
@@ -673,7 +681,7 @@ process:
 			xfrm_dev_state_update_stats(x);
 		xfrm_sub_state_lock(x);
 
-		sx = xfrm_sub_state_get(x, x->id.proto);
+		sx = xfrm_sub_state_get(x, x->id.proto, session_id);
 		if (!sx) {
 			XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
 			goto drop_unlock;
@@ -725,7 +733,7 @@ process:
 			/* We need to refetch the sx pointer because we
 			 * left the RCU critical section.
 			 */
-			sx = xfrm_sub_state_get(x, x->id.proto);
+			sx = xfrm_sub_state_get(x, x->id.proto, session_id);
 			if (!sx) {
 				XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
 				goto drop_unlock;
