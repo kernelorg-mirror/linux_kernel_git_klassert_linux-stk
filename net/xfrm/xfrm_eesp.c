@@ -354,18 +354,15 @@ int eesp_output_head(struct xfrm_state *x, struct sk_buff *skb, struct eesp_info
 
 			allocsize = ALIGN(tailen, L1_CACHE_BYTES);
 
-			xfrm_sub_state_lock_bh(x);
-
-			sx = xfrm_sub_state_get(x, x->id.proto,
-						(u16)raw_smp_processor_id());
+			sx = xfrm_sub_state_lock_bh(x, x->id.proto,
+						    eesp->session_id);
 			if (!sx) {
-				xfrm_sub_state_unlock_bh(x);
 				return -ENOENT;
 			}
 			pfrag = &sx->xfrag;
 
 			if (unlikely(!skb_page_frag_refill(allocsize, pfrag, GFP_ATOMIC))) {
-				xfrm_sub_state_unlock_bh(x);
+				xfrm_sub_state_unlock_bh(x, sx);
 				goto cow;
 			}
 
@@ -385,7 +382,7 @@ int eesp_output_head(struct xfrm_state *x, struct sk_buff *skb, struct eesp_info
 
 			pfrag->offset = pfrag->offset + allocsize;
 
-			xfrm_sub_state_unlock_bh(x);
+			xfrm_sub_state_unlock_bh(x, sx);
 
 			nfrags++;
 
@@ -467,19 +464,16 @@ int eesp_output_tail(struct xfrm_state *x, struct sk_buff *skb, struct eesp_info
 
 		allocsize = ALIGN(skb->data_len, L1_CACHE_BYTES);
 
-		xfrm_sub_state_lock_bh(x);
-
-		sx = xfrm_sub_state_get(x, x->id.proto,
-					(u16)raw_smp_processor_id());
+		sx = xfrm_sub_state_lock_bh(x, x->id.proto,
+					    eesp->session_id);
 		if (!sx) {
-			xfrm_sub_state_unlock_bh(x);
 			err = -ENOENT;
 			goto error_free;
 		}
 		pfrag = &sx->xfrag;
 
 		if (unlikely(!skb_page_frag_refill(allocsize, pfrag, GFP_ATOMIC))) {
-			xfrm_sub_state_unlock_bh(x);
+			xfrm_sub_state_unlock_bh(x, sx);
 			goto error_free;
 		}
 
@@ -490,7 +484,7 @@ int eesp_output_tail(struct xfrm_state *x, struct sk_buff *skb, struct eesp_info
 		/* replace page frags in skb with new page */
 		__skb_fill_page_desc(skb, 0, page, pfrag->offset, skb->data_len);
 		pfrag->offset = pfrag->offset + allocsize;
-		xfrm_sub_state_unlock_bh(x);
+		xfrm_sub_state_unlock_bh(x, sx);
 
 		sg_init_table(dsg, skb_shinfo(skb)->nr_frags + 1);
 		err = skb_to_sgvec(skb, dsg,
@@ -551,6 +545,7 @@ int eesp_output(struct xfrm_state *x, struct sk_buff *skb)
 	struct eesp_info eesp;
 
 	eesp.inplace = true;
+	eesp.session_id = EESP_SKB_CB(skb)->session_id;
 
 	eesp.proto = *skb_mac_header(skb);
 	*skb_mac_header(skb) = IPPROTO_EESP;
@@ -584,8 +579,7 @@ int eesp_output(struct xfrm_state *x, struct sk_buff *skb)
 	/* EESP base header */
 	eesph->flags = IP_EESP_FLAG_ESP | IP_EESP_VERSION_0;
 	eesph->optlen = 0;
-	/* The session id identifies the per CPU sub SA. */
-	eesph->session_id = cpu_to_be16(raw_smp_processor_id());
+	eesph->session_id = cpu_to_be16(eesp.session_id);
 	eesph->spi = x->id.spi;
 
 	/* EESP peer header */
@@ -960,4 +954,3 @@ EXPORT_SYMBOL_GPL(eesp_init_aead);
 
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Generic EESP");
-

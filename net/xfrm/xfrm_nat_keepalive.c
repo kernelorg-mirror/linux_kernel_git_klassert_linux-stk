@@ -192,9 +192,10 @@ static void nat_keepalive_work_single(struct xfrm_state *x,
 	u32 interval;
 	int delta;
 
-	xfrm_sub_state_lock(x);
+	sx = xfrm_sub_state_lock(x, x->id.proto, 0);
+	if (!sx)
+		return;
 	write_seqlock(&x->slock);
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
 	interval = x->nat_keepalive_interval;
 	if (!sx || x->km.state == XFRM_STATE_DEAD || !interval)
 		goto unlock;
@@ -213,7 +214,7 @@ static void nat_keepalive_work_single(struct xfrm_state *x,
 
 unlock:
 	write_sequnlock(&x->slock);
-	xfrm_sub_state_unlock(x);
+	xfrm_sub_state_unlock(x, sx);
 
 	if (send_keepalive)
 		nat_keepalive_send(&ka);

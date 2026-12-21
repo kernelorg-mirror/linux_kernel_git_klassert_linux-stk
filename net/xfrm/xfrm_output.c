@@ -539,15 +539,15 @@ static int xfrm_output_one(struct sk_buff *skb, int err)
 
 		if (x->xso.type == XFRM_DEV_OFFLOAD_PACKET)
 			xfrm_dev_state_update_stats(x);
-		xfrm_sub_state_lock_bh(x);
-
-		sx = xfrm_sub_state_get(x, x->id.proto,
-					x->id.proto == IPPROTO_EESP ?
-				       (u16)raw_smp_processor_id() : 0);
+		if (x->id.proto == IPPROTO_EESP)
+			EESP_SKB_CB(skb)->session_id = (u16)raw_smp_processor_id();
+		sx = xfrm_sub_state_lock_bh(x, x->id.proto,
+					    x->id.proto == IPPROTO_EESP ?
+					    EESP_SKB_CB(skb)->session_id : 0);
 		if (!sx) {
 			XFRM_INC_STATS(net, LINUX_MIB_XFRMOUTERROR);
 			err = -ENOENT;
-			goto error;
+			goto error_nolock;
 		}
 
 		err = xfrm_state_check_expire(x, sx);
@@ -566,7 +566,7 @@ static int xfrm_output_one(struct sk_buff *skb, int err)
 		sx->curlbt.packets++;
 		sx->lastused = ktime_get_real_seconds();
 
-		xfrm_sub_state_unlock_bh(x);
+		xfrm_sub_state_unlock_bh(x, sx);
 
 		skb_dst_force(skb);
 		if (!skb_dst(skb)) {
@@ -605,7 +605,7 @@ resume:
 	return 0;
 
 error:
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 error_nolock:
 	kfree_skb(skb);
 out:

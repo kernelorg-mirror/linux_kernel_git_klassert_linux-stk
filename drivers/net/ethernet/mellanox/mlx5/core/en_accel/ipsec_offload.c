@@ -455,13 +455,18 @@ static void mlx5e_ipsec_handle_event(struct work_struct *_work)
 	struct mlx5e_ipsec_sa_entry *sa_entry = work->data;
 	struct mlx5_accel_esp_xfrm_attrs tmp = {};
 	struct mlx5_accel_esp_xfrm_attrs *attrs;
+	struct xfrm_sub_state *sx;
 	bool need_modify = false;
 	int ret;
 
 	attrs = &sa_entry->attrs;
 
 	xfrm_dev_state_update_stats(sa_entry->x);
-	xfrm_sub_state_lock_bh(sa_entry->x);
+	sx = xfrm_sub_state_lock_bh(sa_entry->x, sa_entry->x->id.proto, 0);
+	if (!sx) {
+		kfree(work);
+		return;
+	}
 	ret = mlx5e_ipsec_aso_query(sa_entry, NULL);
 	if (ret)
 		goto unlock;
@@ -479,7 +484,7 @@ static void mlx5e_ipsec_handle_event(struct work_struct *_work)
 	}
 
 unlock:
-	xfrm_sub_state_unlock_bh(sa_entry->x);
+	xfrm_sub_state_unlock_bh(sa_entry->x, sx);
 	if (need_modify)
 		mlx5_accel_esp_modify_xfrm(sa_entry, &tmp);
 	kfree(work);

@@ -109,6 +109,7 @@ void xfrm_replay_notify(struct xfrm_state *x, struct xfrm_sub_state *sx,
 	memcpy(&sx->preplay, &sx->replay, sizeof(struct xfrm_replay_state));
 	c.event = XFRM_MSG_NEWAE;
 	c.data.aevent = event;
+	c.sx = sx;
 	km_state_notify(x, &c);
 
 	if (x->replay_maxage &&
@@ -386,6 +387,7 @@ static void xfrm_replay_notify_bmp(struct xfrm_state *x,
 	       xfrm_replay_state_esn_len(replay_esn));
 	c.event = XFRM_MSG_NEWAE;
 	c.data.aevent = event;
+	c.sx = sx;
 	km_state_notify(x, &c);
 
 	if (x->replay_maxage &&
@@ -464,6 +466,7 @@ static void xfrm_replay_notify_esn(struct xfrm_state *x,
 	       xfrm_replay_state_esn_len(replay_esn));
 	c.event = XFRM_MSG_NEWAE;
 	c.data.aevent = event;
+	c.sx = sx;
 	km_state_notify(x, &c);
 
 	if (x->replay_maxage &&
@@ -981,11 +984,11 @@ int xfrm_init_replay(struct xfrm_state *x, struct netlink_ext_ack *extack)
 	struct xfrm_sub_state *sx;
 	int err;
 
-	xfrm_sub_state_lock_bh(x);
-	sx = xfrm_sub_state_get(x, x->id.proto,
-				(u16)raw_smp_processor_id());
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx)
+		return -ENOENT;
 	err = __xfrm_init_replay(x, sx, extack);
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 	return err;
 }
 EXPORT_SYMBOL(xfrm_init_replay);

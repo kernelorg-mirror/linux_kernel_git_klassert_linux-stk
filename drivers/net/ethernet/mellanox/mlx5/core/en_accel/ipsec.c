@@ -83,14 +83,11 @@ static void mlx5e_ipsec_handle_sw_limits(struct work_struct *_work)
 		return;
 
 	xfrm_dev_state_update_stats(x);
-	xfrm_sub_state_lock_bh(x);
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
-	if (!sx) {
-		xfrm_sub_state_unlock_bh(x);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx)
 		return;
-	}
 	xfrm_state_check_expire(x, sx);
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 
 	queue_delayed_work(sa_entry->ipsec->wq, &dwork->dwork,
 			   MLX5_IPSEC_RESCHED);
@@ -520,16 +517,14 @@ static int mlx5e_xfrm_validate_state(struct mlx5_core_dev *mdev,
 	struct xfrm_sub_state *sx;
 	u32 replay_window;
 
-	xfrm_sub_state_lock_bh(x);
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
 	if (!sx) {
-		xfrm_sub_state_unlock_bh(x);
 		NL_SET_ERR_MSG_MOD(extack, "XFRM sub state is unavailable");
 		return -ENOENT;
 	}
 
 	replay_window = sx->replay_esn->replay_window;
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 
 	if (x->props.aalgo != SADB_AALG_NONE) {
 		NL_SET_ERR_MSG_MOD(extack, "Cannot offload authenticated xfrm states");
@@ -816,6 +811,7 @@ static int mlx5e_xfrm_add_state(struct net_device *dev,
 {
 	bool is_acq = x->xso.flags & XFRM_DEV_OFFLOAD_FLAG_ACQ;
 	struct mlx5e_ipsec_sa_entry *sa_entry = NULL;
+	struct xfrm_sub_state *sx;
 	bool allow_tunnel_mode = false;
 	struct mlx5_core_dev *mdev;
 	struct mlx5e_ipsec *ipsec;
@@ -883,7 +879,11 @@ static int mlx5e_xfrm_add_state(struct net_device *dev,
 		}
 	}
 
-	xfrm_sub_state_lock_bh(x);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx) {
+		err = -ENOENT;
+		goto unblock_encap;
+	}
 	/* check esn */
 	if (x->props.flags & XFRM_STATE_ESN)
 		mlx5e_ipsec_update_esn_state(sa_entry);
@@ -895,7 +895,7 @@ static int mlx5e_xfrm_add_state(struct net_device *dev,
 		sa_entry->esn_state.esn = 1;
 
 	err = mlx5e_ipsec_build_accel_xfrm_attrs(sa_entry, &sa_entry->attrs);
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 	if (err)
 		goto unblock_encap;
 
@@ -986,13 +986,16 @@ static void mlx5e_xfrm_del_state(struct net_device *dev, struct xfrm_state *x)
 static void mlx5e_xfrm_free_state(struct net_device *dev, struct xfrm_state *x)
 {
 	struct mlx5e_ipsec_sa_entry *sa_entry;
+	struct xfrm_sub_state *sx;
 	struct mlx5e_ipsec *ipsec;
 
 	/* Drain statistics readers before detaching the hardware state. */
-	xfrm_sub_state_lock_bh(x);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx)
+		return;
 	sa_entry = to_ipsec_sa_entry(x);
 	WRITE_ONCE(x->xso.offload_handle, 0);
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 	if (!sa_entry)
 		return;
 	ipsec = sa_entry->ipsec;
@@ -1166,15 +1169,14 @@ static void mlx5e_xfrm_update_stats(struct xfrm_state *x)
 	u64 packets, bytes, lastuse;
 	size_t headers;
 
-	xfrm_sub_state_lock_bh(x);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx)
+		return;
 	sa_entry = to_ipsec_sa_entry(x);
 	if (!sa_entry)
 		goto out;
 	ipsec_rule = &sa_entry->ipsec_rule;
 	net = dev_net(sa_entry->dev);
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
-	if (!sx)
-		goto out;
 
 	if (x->xso.flags & XFRM_DEV_OFFLOAD_FLAG_ACQ)
 		goto out;
@@ -1218,7 +1220,7 @@ static void mlx5e_xfrm_update_stats(struct xfrm_state *x)
 	success_bytes = bytes - auth_bytes - trailer_bytes - replay_bytes;
 	sx->curlbt.bytes += success_bytes - headers * success_packets;
 out:
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 }
 
 static __be32 word_to_mask(int prefix)

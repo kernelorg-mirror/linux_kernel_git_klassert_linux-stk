@@ -520,13 +520,12 @@ int xfrm_input(struct sk_buff *skb, int nexthdr, __be32 spi, int encap_type)
 		if (encap_type == -1) {
 			async = 1;
 			seq = XFRM_SKB_CB(skb)->seq.input.low;
-			xfrm_sub_state_lock(x);
 			if (x->id.proto == IPPROTO_EESP)
 				session_id = EESP_SKB_CB(skb)->session_id;
-			sx = xfrm_sub_state_get(x, x->id.proto, session_id);
+			sx = xfrm_sub_state_lock(x, x->id.proto, session_id);
 			if (!sx) {
 				XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
-				goto drop_unlock;
+				goto drop;
 			}
 			goto resume;
 		}
@@ -547,18 +546,17 @@ int xfrm_input(struct sk_buff *skb, int nexthdr, __be32 spi, int encap_type)
 					xfrm_audit_state_icvfail(x, skb,
 								 x->type->proto);
 
-					xfrm_sub_state_lock(x);
 					if (x->id.proto == IPPROTO_EESP)
 						session_id = eesp_parse_session_id(skb);
-					sx = xfrm_sub_state_get(x, x->id.proto,
-								session_id);
+					sx = xfrm_sub_state_lock(x, x->id.proto,
+								 session_id);
 					if (!sx) {
 						XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
-						goto drop_unlock;
+						goto drop;
 					}
 
 					sx->stats.integrity_failed++;
-					xfrm_sub_state_unlock(x);
+					xfrm_sub_state_unlock(x, sx);
 
 					XFRM_INC_STATS(net, LINUX_MIB_XFRMINSTATEPROTOERROR);
 					goto drop;
@@ -679,12 +677,10 @@ process:
 
 		if (x->xso.type == XFRM_DEV_OFFLOAD_PACKET)
 			xfrm_dev_state_update_stats(x);
-		xfrm_sub_state_lock(x);
-
-		sx = xfrm_sub_state_get(x, x->id.proto, session_id);
+		sx = xfrm_sub_state_lock(x, x->id.proto, session_id);
 		if (!sx) {
 			XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
-			goto drop_unlock;
+			goto drop;
 		}
 
 		if (x->id.proto == IPPROTO_EESP) {
@@ -717,7 +713,7 @@ process:
 		}
 
 		if (!crypto_done) {
-			xfrm_sub_state_unlock(x);
+			xfrm_sub_state_unlock(x, sx);
 			dev_hold(skb->dev);
 
 			nexthdr = x->type->input(x, skb);
@@ -728,15 +724,14 @@ process:
 			}
 
 			dev_put(skb->dev);
-			xfrm_sub_state_lock(x);
 
 			/* We need to refetch the sx pointer because we
 			 * left the RCU critical section.
 			 */
-			sx = xfrm_sub_state_get(x, x->id.proto, session_id);
+			sx = xfrm_sub_state_lock(x, x->id.proto, session_id);
 			if (!sx) {
 				XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
-				goto drop_unlock;
+				goto drop;
 			}
 		}
 resume:
@@ -769,7 +764,7 @@ resume:
 		sx->curlbt.packets++;
 		sx->lastused = ktime_get_real_seconds();
 
-		xfrm_sub_state_unlock(x);
+		xfrm_sub_state_unlock(x, sx);
 
 		XFRM_MODE_SKB_CB(skb)->protocol = nexthdr;
 
@@ -848,7 +843,7 @@ resume_decapped:
 	}
 
 drop_unlock:
-	xfrm_sub_state_unlock(x);
+	xfrm_sub_state_unlock(x, sx);
 drop:
 	if (async)
 		dev_put(dev);

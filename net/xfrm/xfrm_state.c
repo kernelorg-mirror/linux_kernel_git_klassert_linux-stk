@@ -231,8 +231,6 @@ int __xfrm_state_delete(struct xfrm_state *x);
 
 int km_query(struct xfrm_state *x, struct xfrm_tmpl *t, struct xfrm_policy *pol);
 static bool km_is_alive(const struct km_event *c);
-void km_state_expired(struct xfrm_state *x, int hard, u32 portid);
-
 int xfrm_register_type(const struct xfrm_type *type, unsigned short family)
 {
 	struct xfrm_state_afinfo *afinfo = xfrm_state_get_afinfo(family);
@@ -599,11 +597,7 @@ static void xfrm_sub_state_free(struct xfrm_state *x, __u8 proto)
 	if (!rsx)
 		return;
 
-	if (rsx->percpu)
-		free_percpu(rsx->psx);
-	else
-		kfree(rsx->sx);
-
+	kvfree(rsx->sx);
 	kfree(rsx);
 }
 
@@ -633,24 +627,19 @@ static void xfrm_state_gc_destroy(struct xfrm_state *x)
 		xfrm_put_type(x->type);
 	}
 	rcu_read_lock();
-	if (rcu_access_pointer(x->rsx) &&
-	    rcu_dereference(x->rsx)->percpu) {
+	{
 		struct xfrm_sub_state *sx;
 		struct xfrm_sub_state_rcu *rsx = rcu_dereference(x->rsx);
-		int cpu, i;
+		unsigned int i;
 
-		for_each_possible_cpu(cpu) {
-			sx = per_cpu_ptr(rsx->psx, cpu);
-			for (i = 0; i < x->subsa.max; i++) {
-				if (sx[i].xfrag.page)
-					put_page(sx[i].xfrag.page);
+		if (rsx) {
+			sx = rsx->sx;
+			for (i = 0; i < rsx->count; i++) {
+				if (sx->xfrag.page)
+					put_page(sx->xfrag.page);
+				sx = (void *)sx + rsx->stride;
 			}
 		}
-	} else {
-		struct xfrm_sub_state_rcu *rsx = rcu_dereference(x->rsx);
-
-		if (rsx && rsx->sx->xfrag.page)
-			put_page(rsx->sx->xfrag.page);
 	}
 	rcu_read_unlock();
 	xfrm_dev_state_free(x);
@@ -680,6 +669,7 @@ static void xfrm_state_gc_task(struct work_struct *work)
 static enum hrtimer_restart xfrm_timer_handler(struct hrtimer *me)
 {
 	struct xfrm_state *x = container_of(me, struct xfrm_state, mtimer);
+	struct xfrm_sub_state *sx;
 	enum hrtimer_restart ret = HRTIMER_NORESTART;
 	time64_t now = ktime_get_real_seconds();
 	time64_t next = TIME64_MAX;
@@ -766,9 +756,11 @@ expired:
 out:
 	write_sequnlock(&x->slock);
 	if (notify >= 0) {
-		xfrm_sub_state_lock(x);
-		km_state_expired(x, notify, 0);
-		xfrm_sub_state_unlock(x);
+		sx = xfrm_sub_state_lock(x, x->id.proto, 0);
+		if (sx) {
+			km_state_expired(x, sx, notify, 0);
+			xfrm_sub_state_unlock(x, sx);
+		}
 	}
 	return ret;
 }
@@ -779,8 +771,6 @@ struct xfrm_sub_state *xfrm_sub_state_get(struct xfrm_state *x, __u8 proto,
 					  __u16 session_id)
 {
 	struct xfrm_sub_state_rcu *rsx;
-	struct xfrm_sub_state *sxa;
-	struct xfrm_sub_state *sx;
 
 	rsx = rcu_dereference_check(x->rsx,
 				    lockdep_is_held(&x->lock) ||
@@ -788,64 +778,85 @@ struct xfrm_sub_state *xfrm_sub_state_get(struct xfrm_state *x, __u8 proto,
 	if (!rsx)
 		return NULL;
 
-	if (proto == IPPROTO_EESP && rsx->percpu) {
-		/* The caller holds the sub state lock, which disables
-		 * preemption for EESP. Use the CPU local pointer.
-		 */
+	if (proto == IPPROTO_EESP && x->subsa.max > 0) {
 		if (session_id >= x->subsa.max)
 			return NULL;
-
-		sxa = this_cpu_ptr(rsx->psx);
-		sx = &sxa[session_id];
-
+		return xfrm_sub_state_at(rsx, session_id);
 	} else {
-		sx = rsx->sx;
+		return rsx->sx;
 	}
-
-	return sx;
 }
 EXPORT_SYMBOL(xfrm_sub_state_get);
 
 const struct xfrm_sub_state *xfrm_sub_state_get_const(const struct xfrm_state *x,
 						      __u8 proto, __u16 session_id)
 {
-	struct xfrm_sub_state_rcu *rsx;
-	struct xfrm_sub_state *sxa;
 	struct xfrm_sub_state *sx;
 
-	rsx = rcu_dereference_check(x->rsx,
-				    lockdep_is_held(&x->lock) ||
-				    rcu_read_lock_held());
-	if (!rsx)
-		return NULL;
-
-	if (proto == IPPROTO_EESP && rsx->percpu) {
-		/* The caller holds the sub state lock, which disables
-		 * preemption for EESP. Use the CPU local pointer.
-		 */
-		if (session_id >= x->subsa.max)
-			return NULL;
-
-		sxa = this_cpu_ptr(rsx->psx);
-		sx = &sxa[session_id];
-
-	} else {
-		sx = rsx->sx;
-	}
-
+	sx = xfrm_sub_state_get((struct xfrm_state *)x, proto, session_id);
 	return sx;
 }
 EXPORT_SYMBOL(xfrm_sub_state_get_const);
+
+struct xfrm_sub_state *xfrm_sub_state_lock(struct xfrm_state *x, __u8 proto,
+					   __u16 session_id)
+{
+	struct xfrm_sub_state *sx;
+
+	rcu_read_lock();
+	sx = xfrm_sub_state_get(x, proto, session_id);
+	if (!sx) {
+		rcu_read_unlock();
+		return NULL;
+	}
+
+	if (proto == IPPROTO_EESP)
+		spin_lock(&sx->lock);
+	else
+		spin_lock(&x->lock);
+
+	return sx;
+}
+EXPORT_SYMBOL(xfrm_sub_state_lock);
+
+void xfrm_sub_state_unlock(struct xfrm_state *x, struct xfrm_sub_state *sx)
+{
+	if (x->id.proto == IPPROTO_EESP)
+		spin_unlock(&sx->lock);
+	else
+		spin_unlock(&x->lock);
+	rcu_read_unlock();
+}
+EXPORT_SYMBOL(xfrm_sub_state_unlock);
+
+struct xfrm_sub_state *xfrm_sub_state_lock_bh(struct xfrm_state *x, __u8 proto,
+					      __u16 session_id)
+{
+	struct xfrm_sub_state *sx;
+
+	local_bh_disable();
+	sx = xfrm_sub_state_lock(x, proto, session_id);
+	if (!sx)
+		local_bh_enable();
+	return sx;
+}
+EXPORT_SYMBOL(xfrm_sub_state_lock_bh);
+
+void xfrm_sub_state_unlock_bh(struct xfrm_state *x, struct xfrm_sub_state *sx)
+{
+	xfrm_sub_state_unlock(x, sx);
+	local_bh_enable();
+}
+EXPORT_SYMBOL(xfrm_sub_state_unlock_bh);
 
 static int __xfrm_sub_state_alloc(struct xfrm_state *x, __u8 proto,
 				  struct nlattr *rta, gfp_t gfp)
 {
 	struct xfrm_replay_state_esn *p, *pp, *up = NULL;
 	struct xfrm_sub_state_rcu  *rsx;
-	struct xfrm_sub_state __percpu *psx;
 	struct xfrm_sub_state *sx;
 	unsigned int klen = sizeof(*up), ulen = 0;
-	unsigned int i, cpu;
+	unsigned int i, count = 1, stride;
 
 	if (rta) {
 		up = nla_data(rta);
@@ -853,56 +864,40 @@ static int __xfrm_sub_state_alloc(struct xfrm_state *x, __u8 proto,
 		ulen = nla_len(rta) >= (int)klen ? klen : sizeof(*up);
 	}
 
+	if (proto == IPPROTO_EESP && x->subsa.max > 0) {
+		if (x->subsa.max > XFRM_MAX_SUB_STATES)
+			return -EINVAL;
+		count = x->subsa.max;
+	}
+
 	rsx = kzalloc(sizeof(*rsx), gfp);
 	if (!rsx)
 		return -ENOMEM;
 
-	if (proto == IPPROTO_EESP && x->subsa.max > 0) {
-		if (x->subsa.max > XFRM_MAX_SUB_STATES) {
-			kfree(rsx);
-			return -EINVAL;
-		}
+	stride = ALIGN(sizeof(*sx) + 2 * klen, __alignof__(struct xfrm_sub_state));
+	sx = kvzalloc(count * stride, gfp);
+	if (!sx) {
+		kfree(rsx);
+		return -ENOMEM;
+	}
 
-		psx = __alloc_percpu_gfp(x->subsa.max * (sizeof(*sx) + 2 * klen),
-					 __alignof__(struct xfrm_sub_state), gfp);
-		if (!psx) {
-			kfree(rsx);
-			return -ENOMEM;
-		}
+	for (i = 0; i < count; i++) {
+		struct xfrm_sub_state *sxi = (void *)sx + i * stride;
 
-		for_each_possible_cpu(cpu) {
-			sx = per_cpu_ptr(psx, cpu);
-			for (i = 0; i < x->subsa.max; i++) {
-				if (rta) {
-					sx->replay_esn_valid = true;
-					p = xfrm_replay_state_get(sx);
-					memcpy(p, up, ulen);
-					pp = xfrm_preplay_state_get(sx);
-					memcpy(pp, up, ulen);
-				}
-			}
-		}
-
-		rsx->psx = psx;
-		rsx->percpu = true;
-
-	} else {
-		sx = kzalloc(sizeof(*sx) + 2 * klen, gfp);
-		if (!sx) {
-			kfree(rsx);
-			return -ENOMEM;
-		}
-
+		spin_lock_init(&sxi->lock);
+		sxi->id = i;
 		if (rta) {
-			sx->replay_esn_valid = true;
-			p = xfrm_replay_state_get(sx);
+			sxi->replay_esn_valid = true;
+			p = xfrm_replay_state_get(sxi);
 			memcpy(p, up, ulen);
-			pp = xfrm_preplay_state_get(sx);
+			pp = xfrm_preplay_state_get(sxi);
 			memcpy(pp, up, ulen);
 		}
-
-		rsx->sx = sx;
 	}
+
+	rsx->sx = sx;
+	rsx->count = count;
+	rsx->stride = stride;
 
 	/* The state has not been published yet. Replace its default sub state. */
 	xfrm_sub_state_free(x, proto);
@@ -2205,12 +2200,9 @@ static int xfrm_prepare_sub_state(struct xfrm_state *x, struct xfrm_state *orig)
 	bool esn;
 	unsigned int seq;
 
-	xfrm_sub_state_lock_bh(orig);
-	sx = xfrm_sub_state_get(orig, orig->id.proto, 0);
-	if (!sx) {
-		xfrm_sub_state_unlock_bh(orig);
+	sx = xfrm_sub_state_lock_bh(orig, orig->id.proto, 0);
+	if (!sx)
 		return -ENOENT;
-	}
 	replay = xfrm_replay_state_get(sx);
 	esn = !!replay;
 	if (esn) {
@@ -2221,7 +2213,7 @@ static int xfrm_prepare_sub_state(struct xfrm_state *x, struct xfrm_state *orig)
 		seq = read_seqbegin(&orig->slock);
 		x->curlft = orig->curlft;
 	} while (read_seqretry(&orig->slock, seq));
-	xfrm_sub_state_unlock_bh(orig);
+	xfrm_sub_state_unlock_bh(orig, sx);
 
 	return xfrm_sub_state_alloc(x, x->id.proto, esn ? &replay_attr.nla : NULL);
 }
@@ -2524,6 +2516,7 @@ static int __xfrm_state_check_expire(struct xfrm_state *x,
 int xfrm_state_update(struct xfrm_state *x)
 {
 	struct xfrm_state *x1, *to_put;
+	struct xfrm_sub_state *sx;
 	int err;
 	int use_spi = xfrm_id_proto_match(x->id.proto, IPSEC_PROTO_ANY);
 	struct net *net = xs_net(x);
@@ -2577,7 +2570,9 @@ out:
 	err = -EINVAL;
 	if (x1->xso.type == XFRM_DEV_OFFLOAD_PACKET)
 		xfrm_dev_state_update_stats(x1);
-	xfrm_sub_state_lock_bh(x1);
+	sx = xfrm_sub_state_lock_bh(x1, x1->id.proto, 0);
+	if (!sx)
+		goto out_put;
 	write_seqlock(&x1->slock);
 	if (likely(x1->km.state == XFRM_STATE_VALID)) {
 		if (x->encap && x1->encap &&
@@ -2605,13 +2600,8 @@ out:
 
 		hrtimer_start(&x1->mtimer, ktime_set(1, 0),
 			      HRTIMER_MODE_REL_SOFT);
-		if (READ_ONCE(x1->curlft.use_time)) {
-			struct xfrm_sub_state *sx;
-
-			sx = xfrm_sub_state_get(x1, x1->id.proto, 0);
-			if (sx)
-				__xfrm_state_check_expire(x1, sx);
-		}
+		if (READ_ONCE(x1->curlft.use_time))
+			__xfrm_state_check_expire(x1, sx);
 
 		/* The genids are bumped under the global list
 		 * lock. That lock must not be taken while the
@@ -2632,8 +2622,9 @@ out:
 
 fail:
 	write_sequnlock(&x1->slock);
-	xfrm_sub_state_unlock_bh(x1);
+	xfrm_sub_state_unlock_bh(x1, sx);
 
+out_put:
 	xfrm_state_put(x1);
 
 	return err;
@@ -2645,6 +2636,8 @@ static int __xfrm_state_check_expire(struct xfrm_state *x,
 {
 	if (x->id.proto != IPPROTO_EESP)
 		lockdep_assert_held(&x->lock);
+	else
+		lockdep_assert_held(&sx->lock);
 	lockdep_assert_held(&x->slock.lock);
 
 	if (x->km.state != XFRM_STATE_VALID)
@@ -2664,7 +2657,7 @@ static int __xfrm_state_check_expire(struct xfrm_state *x,
 	    (sx->curlbt.bytes >= x->lft.soft_byte_limit ||
 	     sx->curlbt.packets >= x->lft.soft_packet_limit)) {
 		x->km.dying = 1;
-		km_state_expired(x, 0, 0);
+		km_state_expired(x, sx, 0, 0);
 	}
 	return 0;
 }
@@ -2677,6 +2670,8 @@ int xfrm_state_check_expire(struct xfrm_state *x, struct xfrm_sub_state *sx)
 	if (eesp) {
 		unsigned int seq;
 		bool valid, check;
+
+		lockdep_assert_held(&sx->lock);
 
 		/* Keep the common CPU-local accounting path free of a shared
 		 * writer lock. Recheck under the lock before changing metadata.
@@ -3192,13 +3187,9 @@ static void xfrm_replay_timer_handler(struct timer_list *t)
 	if (x->id.proto == IPPROTO_EESP)
 		return;
 
-	xfrm_sub_state_lock_bh(x);
-
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
-	if (!sx) {
-		xfrm_sub_state_unlock_bh(x);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx)
 		return;
-	}
 
 	do {
 		seq = read_seqbegin(&x->slock);
@@ -3215,7 +3206,7 @@ static void xfrm_replay_timer_handler(struct timer_list *t)
 		}
 	}
 
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 }
 
 static LIST_HEAD(xfrm_km_list);
@@ -3244,13 +3235,15 @@ void km_state_notify(struct xfrm_state *x, const struct km_event *c)
 EXPORT_SYMBOL(km_policy_notify);
 EXPORT_SYMBOL(km_state_notify);
 
-void km_state_expired(struct xfrm_state *x, int hard, u32 portid)
+void km_state_expired(struct xfrm_state *x, struct xfrm_sub_state *sx,
+		      int hard, u32 portid)
 {
 	struct km_event c;
 
 	c.data.hard = hard;
 	c.portid = portid;
 	c.event = XFRM_MSG_EXPIRE;
+	c.sx = sx;
 	km_state_notify(x, &c);
 }
 

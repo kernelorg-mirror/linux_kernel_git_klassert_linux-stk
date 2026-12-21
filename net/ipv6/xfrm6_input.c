@@ -286,10 +286,8 @@ int xfrm6_input_addr(struct sk_buff *skb, xfrm_address_t *daddr,
 
 		if (x->xso.type == XFRM_DEV_OFFLOAD_PACKET)
 			xfrm_dev_state_update_stats(x);
-		xfrm_sub_state_lock(x);
-		sx = xfrm_sub_state_get(x, x->id.proto, 0);
+		sx = xfrm_sub_state_lock(x, x->id.proto, 0);
 		if (!sx) {
-			xfrm_sub_state_unlock(x);
 			XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
 			xfrm_state_put(x);
 			goto drop;
@@ -298,13 +296,13 @@ int xfrm6_input_addr(struct sk_buff *skb, xfrm_address_t *daddr,
 		if ((!i || (x->props.flags & XFRM_STATE_WILDRECV)) &&
 		    likely(x->km.state == XFRM_STATE_VALID) &&
 		    !xfrm_state_check_expire(x, sx)) {
-			xfrm_sub_state_unlock(x);
+			xfrm_sub_state_unlock(x, sx);
 			if (x->type->input(x, skb) > 0) {
 				/* found a valid state */
 				break;
 			}
 		} else
-			xfrm_sub_state_unlock(x);
+			xfrm_sub_state_unlock(x, sx);
 
 		xfrm_state_put(x);
 		x = NULL;
@@ -318,11 +316,8 @@ int xfrm6_input_addr(struct sk_buff *skb, xfrm_address_t *daddr,
 
 	sp->xvec[sp->len++] = x;
 
-	xfrm_sub_state_lock(x);
-
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
+	sx = xfrm_sub_state_lock(x, x->id.proto, 0);
 	if (!sx) {
-		xfrm_sub_state_unlock(x);
 		XFRM_INC_STATS(net, LINUX_MIB_XFRMINERROR);
 		goto drop;
 	}
@@ -330,7 +325,7 @@ int xfrm6_input_addr(struct sk_buff *skb, xfrm_address_t *daddr,
 	sx->curlbt.bytes += skb->len;
 	sx->curlbt.packets++;
 
-	xfrm_sub_state_unlock(x);
+	xfrm_sub_state_unlock(x, sx);
 
 	return 1;
 

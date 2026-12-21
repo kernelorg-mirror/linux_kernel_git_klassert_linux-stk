@@ -1843,6 +1843,7 @@ static int iptfs_output_collect(struct net *net, struct sock *sk, struct sk_buff
 	struct dst_entry *dst = skb_dst(skb);
 	struct xfrm_state *x = dst->xfrm;
 	struct xfrm_iptfs_data *xtfs = x->mode_data;
+	struct xfrm_sub_state *sx;
 	struct sk_buff *segs, *nskb;
 	u32 pmtu = 0;
 	bool ok = true;
@@ -1894,7 +1895,9 @@ static int iptfs_output_collect(struct net *net, struct sock *sk, struct sk_buff
 	 * Instead it is used as a global lock for packet queueing.
 	 * this does not work with EESP.
 	 */
-	xfrm_sub_state_lock_bh(x);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx)
+		return -ENOENT;
 
 	skb_list_walk_safe(segs, skb, nskb) {
 		skb_mark_not_on_list(skb);
@@ -1934,7 +1937,7 @@ nospace:
 		trace_iptfs_timer_start(xtfs, xtfs->init_delay_ns);
 	}
 
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 	return 0;
 }
 
@@ -2336,6 +2339,7 @@ static enum hrtimer_restart iptfs_delay_timer(struct hrtimer *me)
 	struct sk_buff_head list;
 	struct xfrm_iptfs_data *xtfs;
 	struct xfrm_state *x;
+	struct xfrm_sub_state *sx;
 	time64_t settime;
 
 	xtfs = container_of(me, typeof(*xtfs), iptfs_timer);
@@ -2353,12 +2357,14 @@ static enum hrtimer_restart iptfs_delay_timer(struct hrtimer *me)
 	 * instead it is used as a global lock to hold off packet
 	 * queueing. This does not work with EESP.
 	 */
-	xfrm_sub_state_lock(x);
+	sx = xfrm_sub_state_lock(x, x->id.proto, 0);
+	if (!sx)
+		return HRTIMER_NORESTART;
 	__skb_queue_head_init(&list);
 	skb_queue_splice_init(&xtfs->queue, &list);
 	xtfs->queue_size = 0;
 	settime = xtfs->iptfs_settime;
-	xfrm_sub_state_unlock(x);
+	xfrm_sub_state_unlock(x, sx);
 
 	/* After the above unlock, packets can begin queuing again, and the
 	 * timer can be set again, from another CPU either in softirq or user
@@ -2744,6 +2750,7 @@ static void iptfs_destroy_state(struct xfrm_state *x)
 	struct sk_buff_head list;
 	struct skb_wseq *s, *se;
 	struct sk_buff *skb;
+	struct xfrm_sub_state *sx;
 
 	if (!xtfs)
 		return;
@@ -2753,12 +2760,14 @@ static void iptfs_destroy_state(struct xfrm_state *x)
 	 * this does not work with EESP.
 	 */
 
-	xfrm_sub_state_lock_bh(xtfs->x);
+	sx = xfrm_sub_state_lock_bh(xtfs->x, xtfs->x->id.proto, 0);
+	if (!sx)
+		return;
 	hrtimer_cancel(&xtfs->iptfs_timer);
 
 	__skb_queue_head_init(&list);
 	skb_queue_splice_init(&xtfs->queue, &list);
-	xfrm_sub_state_unlock_bh(xtfs->x);
+	xfrm_sub_state_unlock_bh(xtfs->x, sx);
 
 	while ((skb = __skb_dequeue(&list)))
 		kfree_skb(skb);

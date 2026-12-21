@@ -930,7 +930,7 @@ static int xfrm_update_ae_params(struct xfrm_state *x, struct nlattr **attrs,
 	struct nlattr *et = attrs[XFRMA_ETIMER_THRESH];
 	struct nlattr *rt = attrs[XFRMA_REPLAY_THRESH];
 	struct nlattr *mt = attrs[XFRMA_MTIMER_THRESH];
-	int i, cpu;
+	unsigned int i;
 
 	if (x->id.proto != IPPROTO_EESP)
 		lockdep_assert_held(&x->lock);
@@ -942,17 +942,15 @@ static int xfrm_update_ae_params(struct xfrm_state *x, struct nlattr **attrs,
 		replay_esn = nla_data(re);
 
 		if (x->id.proto == IPPROTO_EESP) {
-			for_each_possible_cpu(cpu) {
-				sx = per_cpu_ptr(rsx->psx, cpu);
-				for (i = 0; i < x->subsa.max; i++) {
-					p = xfrm_replay_state_get(&sx[i]);
-					pp = xfrm_preplay_state_get(&sx[i]);
+			for (i = 0; i < rsx->count; i++) {
+				sx = xfrm_sub_state_at(rsx, i);
+				p = xfrm_replay_state_get(sx);
+				pp = xfrm_preplay_state_get(sx);
 
-					memcpy(p, replay_esn,
-					       xfrm_replay_state_esn_len(replay_esn));
-					memcpy(pp, replay_esn,
-					       xfrm_replay_state_esn_len(replay_esn));
-				}
+				memcpy(p, replay_esn,
+				       xfrm_replay_state_esn_len(replay_esn));
+				memcpy(pp, replay_esn,
+				       xfrm_replay_state_esn_len(replay_esn));
 			}
 		} else {
 
@@ -971,12 +969,10 @@ static int xfrm_update_ae_params(struct xfrm_state *x, struct nlattr **attrs,
 		ltime = nla_data(lt);
 
 		if (x->id.proto == IPPROTO_EESP) {
-			for_each_possible_cpu(cpu) {
-				sx = per_cpu_ptr(rsx->psx, cpu);
-				for (i = 0; i < x->subsa.max; i++) {
-					sx[i].curlbt.bytes = ltime->bytes;
-					sx[i].curlbt.packets = ltime->packets;
-				}
+			for (i = 0; i < rsx->count; i++) {
+				sx = xfrm_sub_state_at(rsx, i);
+				sx->curlbt.bytes = ltime->bytes;
+				sx->curlbt.packets = ltime->packets;
 			}
 		} else {
 			sx = rsx->sx;
@@ -1026,6 +1022,7 @@ static struct xfrm_state *xfrm_state_construct(struct net *net,
 					       struct netlink_ext_ack *extack)
 {
 	struct xfrm_state *x = xfrm_state_alloc(net);
+	struct xfrm_sub_state *sx;
 	int err = -ENOMEM;
 
 	if (!x)
@@ -1130,9 +1127,13 @@ static struct xfrm_state *xfrm_state_construct(struct net *net,
 		goto error;
 
 	/* override default values from above */
-	xfrm_sub_state_lock_bh(x);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx) {
+		err = -ENOENT;
+		goto error;
+	}
 	err = xfrm_update_ae_params(x, attrs, 0);
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 	if (err)
 		goto error;
 
@@ -1279,26 +1280,11 @@ out:
 	return err;
 }
 
-static int copy_to_user_state(struct xfrm_state *x, struct xfrm_usersa_info *p)
+static int copy_to_user_state(struct xfrm_state *x, struct xfrm_usersa_info *p,
+			      struct xfrm_sub_state *sx)
 {
-	struct xfrm_sub_state *sx;
-	int err = 0;
-
-	if (x->id.proto != IPPROTO_EESP) {
-		lockdep_assert_held(&x->lock);
-	} else {
-		/* The EESP sub state is per CPU. Disable preemption while it
-		 * is accessed, so that the CPU local data cannot be modified
-		 * concurrently by another task running on the same CPU.
-		 */
-		preempt_disable();
-	}
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
-
-	if (!sx) {
-		err = -ENOENT;
-		goto out;
-	}
+	if (!sx)
+		return -ENOENT;
 
 	memset(p, 0, sizeof(*p));
 	memcpy(&p->id, &x->id, sizeof(p->id));
@@ -1318,11 +1304,7 @@ static int copy_to_user_state(struct xfrm_state *x, struct xfrm_usersa_info *p)
 	p->family = x->props.family;
 	p->flags = x->props.flags;
 	p->seq = x->km.seq;
-
-out:
-	if (x->id.proto == IPPROTO_EESP)
-		preempt_enable();
-	return err;
+	return 0;
 }
 
 struct xfrm_dump_info {
@@ -1534,19 +1516,16 @@ static int xfrm_smark_put(struct sk_buff *skb, const struct xfrm_mark *m)
 /* Don't change this without updating xfrm_sa_len! */
 static int copy_to_user_state_extra(struct xfrm_state *x,
 				    struct xfrm_usersa_info *p,
-				    struct sk_buff *skb)
+				    struct sk_buff *skb,
+				    struct xfrm_sub_state *sx)
 {
-	struct xfrm_sub_state *sx;
 	int ret = 0;
 
 	xfrm_dev_state_update_stats(x);
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
-	if (!sx) {
-		ret = -ENOENT;
-		goto out;
-	}
+	if (!sx)
+		return -ENOENT;
 
-	ret = copy_to_user_state(x, p);
+	ret = copy_to_user_state(x, p, sx);
 	if (ret)
 		goto out;
 
@@ -1663,6 +1642,7 @@ static int dump_one_state(struct xfrm_state *x, int count, void *ptr)
 	struct sk_buff *skb = sp->out_skb;
 	struct xfrm_translator *xtr;
 	struct xfrm_usersa_info *p;
+	struct xfrm_sub_state *sx;
 	struct nlmsghdr *nlh;
 	int err;
 
@@ -1673,9 +1653,13 @@ static int dump_one_state(struct xfrm_state *x, int count, void *ptr)
 
 	p = nlmsg_data(nlh);
 
-	xfrm_sub_state_lock_bh(x);
-	err = copy_to_user_state_extra(x, p, skb);
-	xfrm_sub_state_unlock_bh(x);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx) {
+		nlmsg_cancel(skb, nlh);
+		return -ENOENT;
+	}
+	err = copy_to_user_state_extra(x, p, skb, sx);
+	xfrm_sub_state_unlock_bh(x, sx);
 	if (err) {
 		nlmsg_cancel(skb, nlh);
 		return err;
@@ -2867,16 +2851,11 @@ static int xfrm_flush_sa(struct sk_buff *skb, struct nlmsghdr *nlh,
 	return 0;
 }
 
-static inline unsigned int xfrm_aevent_msgsize(struct xfrm_state *x)
+static inline unsigned int xfrm_aevent_msgsize(struct xfrm_state *x,
+					       struct xfrm_sub_state *sx)
 {
-	struct xfrm_sub_state *sx;
 	unsigned int replay_size, size;
 
-	if (x->id.proto != IPPROTO_EESP)
-		lockdep_assert_held(&x->lock);
-	else
-		preempt_disable();
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
 	replay_size = sx && x->repl_mode != XFRM_REPLAY_MODE_LEGACY ?
 			      xfrm_replay_state_esn_len(sx->replay_esn) :
 			      sizeof(struct xfrm_replay_state);
@@ -2890,23 +2869,18 @@ static inline unsigned int xfrm_aevent_msgsize(struct xfrm_state *x)
 	       + nla_total_size(sizeof(x->dir)) /* XFRMA_SA_DIR */
 	       + nla_total_size(4) /* XFRMA_SA_PCPU */
 	       + nla_total_size(sizeof(x->if_id)); /* XFRMA_IF_ID */
-	if (x->id.proto == IPPROTO_EESP)
-		preempt_enable();
 	return size;
 }
 
-static int build_aevent(struct sk_buff *skb, struct xfrm_state *x, const struct km_event *c)
+static int build_aevent(struct sk_buff *skb, struct xfrm_state *x,
+			const struct km_event *c, struct xfrm_sub_state *sx)
 {
-	struct xfrm_sub_state *sx;
 	struct xfrm_lifetime_cur curlft;
 	struct xfrm_replay_state replay;
 	struct xfrm_aevent_id *id;
 	struct nlmsghdr *nlh;
 	unsigned int seq;
 	int err;
-
-	if (x->id.proto != IPPROTO_EESP)
-		lockdep_assert_held(&x->lock);
 
 	nlh = nlmsg_put(skb, c->portid, c->seq, XFRM_MSG_NEWAE, sizeof(*id), 0);
 	if (!nlh) {
@@ -2917,18 +2891,9 @@ static int build_aevent(struct sk_buff *skb, struct xfrm_state *x, const struct 
 	id = nlmsg_data(nlh);
 	memset(&id->sa_id, 0, sizeof(id->sa_id));
 
-	/*
-	 * Take a snapshot of the sub-state. The EESP sub-state is per CPU,
-	 * so disable preemption while it is copied. The legacy sub-state is
-	 * protected by the state lock that the caller already holds.
-	 */
-	if (x->id.proto == IPPROTO_EESP)
-		preempt_disable();
-
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
 	if (!sx) {
 		err = -ENOENT;
-		goto out_preempt;
+		goto out_cancel;
 	}
 
 	do {
@@ -2967,10 +2932,7 @@ static int build_aevent(struct sk_buff *skb, struct xfrm_state *x, const struct 
 			      &replay);
 	}
 	if (err)
-		goto out_preempt;
-
-	if (x->id.proto == IPPROTO_EESP)
-		preempt_enable();
+		goto out_cancel;
 
 	err = nla_put_64bit(skb, XFRMA_LTIME_VAL, sizeof(curlft), &curlft,
 			    XFRMA_PAD);
@@ -3011,9 +2973,6 @@ static int build_aevent(struct sk_buff *skb, struct xfrm_state *x, const struct 
 	err = 0;
 	goto out;
 
-out_preempt:
-	if (x->id.proto == IPPROTO_EESP)
-		preempt_enable();
 out_cancel:
 	nlmsg_cancel(skb, nlh);
 out:
@@ -3025,6 +2984,7 @@ static int xfrm_get_ae(struct sk_buff *skb, struct nlmsghdr *nlh,
 {
 	struct net *net = sock_net(skb->sk);
 	struct xfrm_state *x;
+	struct xfrm_sub_state *sx;
 	struct sk_buff *r_skb;
 	int err;
 	struct km_event c;
@@ -3038,10 +2998,14 @@ static int xfrm_get_ae(struct sk_buff *skb, struct nlmsghdr *nlh,
 	if (x == NULL)
 		return -ESRCH;
 
-	xfrm_sub_state_lock_bh(x);
-	r_skb = nlmsg_new(xfrm_aevent_msgsize(x), GFP_ATOMIC);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx) {
+		xfrm_state_put(x);
+		return -ENOENT;
+	}
+	r_skb = nlmsg_new(xfrm_aevent_msgsize(x, sx), GFP_ATOMIC);
 	if (r_skb == NULL) {
-		xfrm_sub_state_unlock_bh(x);
+		xfrm_sub_state_unlock_bh(x, sx);
 		xfrm_state_put(x);
 		return -ENOMEM;
 	}
@@ -3049,9 +3013,10 @@ static int xfrm_get_ae(struct sk_buff *skb, struct nlmsghdr *nlh,
 	c.data.aevent = p->flags;
 	c.seq = nlh->nlmsg_seq;
 	c.portid = nlh->nlmsg_pid;
+	c.sx = sx;
 
-	err = build_aevent(r_skb, x, &c);
-	xfrm_sub_state_unlock_bh(x);
+	err = build_aevent(r_skb, x, &c, sx);
+	xfrm_sub_state_unlock_bh(x, sx);
 	if (err < 0) {
 		xfrm_state_put(x);
 		kfree_skb(r_skb);
@@ -3103,18 +3068,19 @@ static int xfrm_new_ae(struct sk_buff *skb, struct nlmsghdr *nlh,
 		goto out;
 	}
 
-	xfrm_sub_state_lock_bh(x);
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
-
-	if (sx)
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (sx) {
 		err = xfrm_replay_verify_len(sx->replay_esn, re, extack);
-	else
+		xfrm_sub_state_unlock_bh(x, sx);
+	} else {
 		err = -ENOENT;
-	xfrm_sub_state_unlock_bh(x);
+	}
 	if (err)
 		goto out;
 
-	xfrm_sub_state_lock_bh(x);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx)
+		goto out;
 	write_seqlock(&x->slock);
 	if (x->km.state != XFRM_STATE_VALID) {
 		NL_SET_ERR_MSG(extack, "SA must be in VALID state");
@@ -3127,7 +3093,7 @@ static int xfrm_new_ae(struct sk_buff *skb, struct nlmsghdr *nlh,
 	 */
 	write_sequnlock(&x->slock);
 	if (err) {
-		xfrm_sub_state_unlock_bh(x);
+		xfrm_sub_state_unlock_bh(x, sx);
 		goto out;
 	}
 
@@ -3136,8 +3102,9 @@ static int xfrm_new_ae(struct sk_buff *skb, struct nlmsghdr *nlh,
 	c.seq = nlh->nlmsg_seq;
 	c.portid = nlh->nlmsg_pid;
 	c.data.aevent = XFRM_AE_CU;
+	c.sx = sx;
 	km_state_notify(x, &c);
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 	err = 0;
 out:
 	xfrm_state_put(x);
@@ -3246,6 +3213,7 @@ static int xfrm_add_sa_expire(struct sk_buff *skb, struct nlmsghdr *nlh,
 {
 	struct net *net = sock_net(skb->sk);
 	struct xfrm_state *x;
+	struct xfrm_sub_state *sx;
 	int err;
 	struct xfrm_user_expire *ue = nlmsg_data(nlh);
 	struct xfrm_usersa_info *p = &ue->state;
@@ -3259,7 +3227,11 @@ static int xfrm_add_sa_expire(struct sk_buff *skb, struct nlmsghdr *nlh,
 	if (x == NULL)
 		return err;
 
-	xfrm_sub_state_lock_bh(x);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx) {
+		xfrm_state_put(x);
+		return -ENOENT;
+	}
 	write_seqlock(&x->slock);
 	err = -EINVAL;
 	if (x->km.state != XFRM_STATE_VALID) {
@@ -3267,7 +3239,7 @@ static int xfrm_add_sa_expire(struct sk_buff *skb, struct nlmsghdr *nlh,
 		goto out_unlock;
 	}
 
-	km_state_expired(x, ue->hard, nlh->nlmsg_pid);
+	km_state_expired(x, sx, ue->hard, nlh->nlmsg_pid);
 
 	/* The global list lock is taken in
 	 * __xfrm_state_delete(). It must not be taken
@@ -3281,7 +3253,7 @@ static int xfrm_add_sa_expire(struct sk_buff *skb, struct nlmsghdr *nlh,
 	 * expiry timer takes the write seqlock in softirq
 	 * context.
 	 */
-	xfrm_sub_state_unlock(x);
+	xfrm_sub_state_unlock(x, sx);
 	if (ue->hard) {
 		__xfrm_state_delete(x);
 		xfrm_audit_state_delete(x, 1, true);
@@ -3294,7 +3266,7 @@ static int xfrm_add_sa_expire(struct sk_buff *skb, struct nlmsghdr *nlh,
 
 out_unlock:
 	write_sequnlock(&x->slock);
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 	xfrm_state_put(x);
 	return err;
 }
@@ -4193,14 +4165,18 @@ static int build_expire(struct sk_buff *skb, struct xfrm_state *x, const struct 
 {
 	struct xfrm_user_expire *ue;
 	struct nlmsghdr *nlh;
+	struct xfrm_sub_state *sx = c->sx;
 	int err;
+
+	if (!sx)
+		return -ENOENT;
 
 	nlh = nlmsg_put(skb, c->portid, 0, XFRM_MSG_EXPIRE, sizeof(*ue), 0);
 	if (nlh == NULL)
 		return -EMSGSIZE;
 
 	ue = nlmsg_data(nlh);
-	err = copy_to_user_state(x, &ue->state);
+	err = copy_to_user_state(x, &ue->state, sx);
 	if (err) {
 		nlmsg_cancel(skb, nlh);
 		return err;
@@ -4254,14 +4230,15 @@ static int xfrm_exp_state_notify(struct xfrm_state *x, const struct km_event *c)
 static int xfrm_aevent_state_notify(struct xfrm_state *x, const struct km_event *c)
 {
 	struct net *net = xs_net(x);
+	struct xfrm_sub_state *sx = c->sx;
 	struct sk_buff *skb;
 	int err;
 
-	skb = nlmsg_new(xfrm_aevent_msgsize(x), GFP_ATOMIC);
+	skb = nlmsg_new(xfrm_aevent_msgsize(x, sx), GFP_ATOMIC);
 	if (skb == NULL)
 		return -ENOMEM;
 
-	err = build_aevent(skb, x, c);
+	err = build_aevent(skb, x, c, sx);
 	if (err) {
 		kfree_skb(skb);
 		return err;
@@ -4296,16 +4273,11 @@ static int xfrm_notify_sa_flush(const struct km_event *c)
 	return xfrm_nlmsg_multicast(net, skb, 0, XFRMNLGRP_SA);
 }
 
-static inline unsigned int xfrm_sa_len(struct xfrm_state *x)
+static inline unsigned int xfrm_sa_len(struct xfrm_state *x,
+				       struct xfrm_sub_state *sx)
 {
-	struct xfrm_sub_state *sx;
 	unsigned int l = 0;
 
-	if (x->id.proto != IPPROTO_EESP)
-		lockdep_assert_held(&x->lock);
-	else
-		preempt_disable();
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
 	if (x->aead)
 		l += nla_total_size(aead_len(x->aead));
 	if (x->aalg) {
@@ -4358,8 +4330,6 @@ static inline unsigned int xfrm_sa_len(struct xfrm_state *x)
 	if (x->mode_cbs && x->mode_cbs->sa_len)
 		l += x->mode_cbs->sa_len(x);
 
-	if (x->id.proto == IPPROTO_EESP)
-		preempt_enable();
 	return l;
 }
 
@@ -4368,14 +4338,17 @@ static int xfrm_notify_sa(struct xfrm_state *x, const struct km_event *c)
 	struct net *net = xs_net(x);
 	struct xfrm_usersa_info *p;
 	struct xfrm_usersa_id *id;
+	struct xfrm_sub_state *sx;
 	struct nlmsghdr *nlh;
 	struct sk_buff *skb;
 	unsigned int len;
 	unsigned int headlen;
 	int err;
 
-	xfrm_sub_state_lock_bh(x);
-	len = xfrm_sa_len(x);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx)
+		return -ENOENT;
+	len = xfrm_sa_len(x, sx);
 	headlen = sizeof(*p);
 	if (c->event == XFRM_MSG_DELSA) {
 		len += nla_total_size(headlen);
@@ -4386,7 +4359,7 @@ static int xfrm_notify_sa(struct xfrm_state *x, const struct km_event *c)
 
 	skb = nlmsg_new(len, GFP_ATOMIC);
 	if (!skb) {
-		xfrm_sub_state_unlock_bh(x);
+		xfrm_sub_state_unlock_bh(x, sx);
 		return -ENOMEM;
 	}
 
@@ -4413,9 +4386,9 @@ static int xfrm_notify_sa(struct xfrm_state *x, const struct km_event *c)
 
 		p = nla_data(attr);
 	}
-	err = copy_to_user_state_extra(x, p, skb);
+	err = copy_to_user_state_extra(x, p, skb, sx);
 out_unlock:
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 	if (err)
 		goto out_free_skb;
 

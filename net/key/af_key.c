@@ -917,15 +917,21 @@ static struct sk_buff *__pfkey_xfrm_state2msg(const struct xfrm_state *x,
 		lifetime->sadb_lifetime_usetime = x->lft.soft_use_expires_seconds;
 	}
 
-	rsx = rcu_dereference(x->rsx);
-
 	/* current time */
 	lifetime = skb_put(skb, sizeof(struct sadb_lifetime));
 	lifetime->sadb_lifetime_len =
 		sizeof(struct sadb_lifetime)/sizeof(uint64_t);
 	lifetime->sadb_lifetime_exttype = SADB_EXT_LIFETIME_CURRENT;
-	lifetime->sadb_lifetime_allocations = rsx->sx->curlbt.packets;
-	lifetime->sadb_lifetime_bytes = rsx->sx->curlbt.bytes;
+	rcu_read_lock();
+	rsx = rcu_dereference(x->rsx);
+	if (rsx) {
+		lifetime->sadb_lifetime_allocations = rsx->sx->curlbt.packets;
+		lifetime->sadb_lifetime_bytes = rsx->sx->curlbt.bytes;
+	} else {
+		lifetime->sadb_lifetime_allocations = 0;
+		lifetime->sadb_lifetime_bytes = 0;
+	}
+	rcu_read_unlock();
 	lifetime->sadb_lifetime_addtime = x->curlft.add_time;
 	lifetime->sadb_lifetime_usetime = x->curlft.use_time;
 	/* src address */

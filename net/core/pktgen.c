@@ -2730,17 +2730,15 @@ static int pktgen_output_ipsec(struct sk_buff *skb, struct pktgen_dev *pkt_dev)
 		XFRM_INC_STATS(net, LINUX_MIB_XFRMOUTSTATEPROTOERROR);
 		goto error;
 	}
-	xfrm_sub_state_lock_bh(x);
-	sx = xfrm_sub_state_get(x, x->id.proto, 0);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
 	if (!sx) {
-		xfrm_sub_state_unlock_bh(x);
 		XFRM_INC_STATS(net, LINUX_MIB_XFRMOUTERROR);
 		err = -ENOENT;
 		goto error;
 	}
 	sx->curlbt.bytes += skb->len;
 	sx->curlbt.packets++;
-	xfrm_sub_state_unlock_bh(x);
+	xfrm_sub_state_unlock_bh(x, sx);
 error:
 	return err;
 }

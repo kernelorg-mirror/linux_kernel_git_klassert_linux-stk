@@ -202,6 +202,8 @@ struct xfrm_lifebytes {
 struct xfrm_sub_state {
 	/* Sub SA data */
 
+	spinlock_t		lock;
+
 	/* --- cacheline 9 boundary (576 bytes) --- */
 	/* --- cacheline 10 boundary (640 bytes) --- */
 	struct xfrm_lifebytes	curlbt;
@@ -230,14 +232,17 @@ struct xfrm_sub_state {
 };
 
 struct xfrm_sub_state_rcu {
-	/* Sub SA data */
-	union {
-		struct xfrm_sub_state *sx;
-		struct xfrm_sub_state __percpu *psx;
-	};
+	struct xfrm_sub_state *sx;
+	unsigned int count;
+	unsigned int stride;
 	struct rcu_head rcu;
-	bool percpu;
 };
+
+static inline struct xfrm_sub_state *
+xfrm_sub_state_at(const struct xfrm_sub_state_rcu *rsx, unsigned int i)
+{
+	return (void *)rsx->sx + (size_t)i * rsx->stride;
+}
 
 /* Full description of state of transformer.
  * Optimized for 64 bytes cachelines.
@@ -420,6 +425,7 @@ struct km_event {
 	u32	portid;
 	u32	event;
 	struct net *net;
+	struct xfrm_sub_state *sx;
 };
 
 struct xfrm_if_decode_session_result {
@@ -470,7 +476,8 @@ void km_state_notify(struct xfrm_state *x, const struct km_event *c);
 struct xfrm_tmpl;
 int km_query(struct xfrm_state *x, struct xfrm_tmpl *t,
 	     struct xfrm_policy *pol);
-void km_state_expired(struct xfrm_state *x, int hard, u32 portid);
+void km_state_expired(struct xfrm_state *x, struct xfrm_sub_state *sx,
+		      int hard, u32 portid);
 int __xfrm_state_delete(struct xfrm_state *x);
 
 struct xfrm_state_afinfo {
@@ -1011,42 +1018,11 @@ static inline void xfrm_pols_put(struct xfrm_policy **pols, int npols)
 
 void __xfrm_state_destroy(struct xfrm_state *);
 
-/* RCU protects sub-state lifetime for both protocols. BH-disabled callers
- * also pin EESP's CPU-local counters; legacy replay and fragments need lock.
- *
- * The EESP sub state is allocated per CPU. Disable preemption while it is
- * locked, so that the CPU local data cannot be modified concurrently by
- * another task running on the same CPU.
+/*
+ * RCU protects the sub-state lifetime. Non-EESP uses the state lock as
+ * before, EESP takes the lock of the addressed sub state. Callers must
+ * unlock with the sub state that xfrm_sub_state_lock() returned.
  */
-static inline void xfrm_sub_state_lock(struct xfrm_state *x)
-{
-	rcu_read_lock();
-	if (x->id.proto != IPPROTO_EESP)
-		spin_lock(&x->lock);
-	else
-		preempt_disable();
-}
-
-static inline void xfrm_sub_state_unlock(struct xfrm_state *x)
-{
-	if (x->id.proto != IPPROTO_EESP)
-		spin_unlock(&x->lock);
-	else
-		preempt_enable();
-	rcu_read_unlock();
-}
-
-static inline void xfrm_sub_state_lock_bh(struct xfrm_state *x)
-{
-	local_bh_disable();
-	xfrm_sub_state_lock(x);
-}
-
-static inline void xfrm_sub_state_unlock_bh(struct xfrm_state *x)
-{
-	xfrm_sub_state_unlock(x);
-	local_bh_enable();
-}
 
 static inline void __xfrm_state_put(struct xfrm_state *x)
 {
@@ -1842,6 +1818,12 @@ struct xfrm_sub_state *xfrm_sub_state_get(struct xfrm_state *x, __u8 proto,
 					  __u16 session_id);
 const struct xfrm_sub_state *xfrm_sub_state_get_const(const struct xfrm_state *x,
 						      __u8 proto, __u16 session_id);
+struct xfrm_sub_state *xfrm_sub_state_lock(struct xfrm_state *x, __u8 proto,
+					   __u16 session_id);
+void xfrm_sub_state_unlock(struct xfrm_state *x, struct xfrm_sub_state *sx);
+struct xfrm_sub_state *xfrm_sub_state_lock_bh(struct xfrm_state *x, __u8 proto,
+					      __u16 session_id);
+void xfrm_sub_state_unlock_bh(struct xfrm_state *x, struct xfrm_sub_state *sx);
 int xfrm_sub_state_alloc(struct xfrm_state *x, __u8 proto, struct nlattr *rta);
 struct xfrm_state *xfrm_state_alloc(struct net *net);
 void xfrm_state_free(struct xfrm_state *x);

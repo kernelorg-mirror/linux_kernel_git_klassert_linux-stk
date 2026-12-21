@@ -28,6 +28,7 @@ struct eesp_info {
 	int	nfrags;
 	__u8	proto;
 	bool	inplace;
+	u16	session_id;
 };
 
 #if IS_ENABLED(CONFIG_XFRM_EESP)
