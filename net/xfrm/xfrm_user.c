@@ -1541,6 +1541,11 @@ static int copy_to_user_state_extra(struct xfrm_state *x,
 		if (ret)
 			goto out;
 	}
+	if (x->subsa.max) {
+		ret = nla_put(skb, XFRMA_SUB_SA, sizeof(x->subsa), &x->subsa);
+		if (ret)
+			goto out;
+	}
 	if (sx->lastused) {
 		ret = nla_put_u64_64bit(skb, XFRMA_LASTUSED, sx->lastused,
 					XFRMA_PAD);
@@ -4304,6 +4309,8 @@ static inline unsigned int xfrm_sa_len(struct xfrm_state *x,
 		l += nla_total_size(sizeof(*x->coaddr));
 	if (x->props.extra_flags)
 		l += nla_total_size(sizeof(x->props.extra_flags));
+	if (x->subsa.max)
+		l += nla_total_size(sizeof(x->subsa));
 	if (READ_ONCE(x->xso.dev))
 		l += nla_total_size(sizeof(struct xfrm_user_offload));
 	if (x->props.smark.v | x->props.smark.m) {
