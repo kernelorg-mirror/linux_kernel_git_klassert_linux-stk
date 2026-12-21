@@ -371,8 +371,6 @@ static void mlx5e_ipsec_handle_limits(struct mlx5e_ipsec_sa_entry *sa_entry)
 	bool soft_arm, hard_arm;
 	u64 hard_cnt;
 
-	lockdep_assert_held(&sa_entry->x->lock);
-
 	soft_arm = !MLX5_GET(ipsec_aso, sa_entry->ctx, soft_lft_arm);
 	hard_arm = !MLX5_GET(ipsec_aso, sa_entry->ctx, hard_lft_arm);
 	if (!soft_arm && !hard_arm)
@@ -382,6 +380,7 @@ static void mlx5e_ipsec_handle_limits(struct mlx5e_ipsec_sa_entry *sa_entry)
 	sx = xfrm_sub_state_get(sa_entry->x, sa_entry->x->id.proto, 0);
 	if (!sx)
 		return;
+	lockdep_assert_held(&sx->lock);
 
 	hard_cnt = MLX5_GET(ipsec_aso, sa_entry->ctx, remove_flow_pkt_cnt);
 	if (!hard_cnt || hard_arm) {
@@ -484,7 +483,7 @@ static void mlx5e_ipsec_handle_event(struct work_struct *_work)
 	}
 
 unlock:
-	xfrm_sub_state_unlock_bh(sa_entry->x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 	if (need_modify)
 		mlx5_accel_esp_modify_xfrm(sa_entry, &tmp);
 	kfree(work);
@@ -610,10 +609,14 @@ int mlx5e_ipsec_aso_query(struct mlx5e_ipsec_sa_entry *sa_entry,
 	struct mlx5_wqe_aso_ctrl_seg *ctrl;
 	struct mlx5e_hw_objs *res;
 	struct mlx5_aso_wqe *wqe;
+	struct xfrm_sub_state *sx;
 	u8 ds_cnt;
 	int ret;
 
-	lockdep_assert_held(&sa_entry->x->lock);
+	sx = xfrm_sub_state_get(sa_entry->x, sa_entry->x->id.proto, 0);
+	if (!sx)
+		return -ENOENT;
+	lockdep_assert_held(&sx->lock);
 	res = &mdev->mlx5e_res.hw_objs;
 
 	spin_lock_bh(&aso->lock);

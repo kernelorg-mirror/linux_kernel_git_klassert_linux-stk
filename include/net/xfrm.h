@@ -387,8 +387,6 @@ struct xfrm_state {
 
 	/* End of legacy suff. */
 
-	/* Serializes sub-state pointer writers and legacy mutations. */
-	spinlock_t	____cacheline_aligned lock;
 	/* --- cacheline 8 boundary (512 bytes) --- */
 	struct xfrm_sub_state_rcu	__rcu *rsx;
 };
@@ -1019,9 +1017,9 @@ static inline void xfrm_pols_put(struct xfrm_policy **pols, int npols)
 void __xfrm_state_destroy(struct xfrm_state *);
 
 /*
- * RCU protects the sub-state lifetime. Non-EESP uses the state lock as
- * before, EESP takes the lock of the addressed sub state. Callers must
- * unlock with the sub state that xfrm_sub_state_lock() returned.
+ * RCU protects the sub-state lifetime. The lock of the addressed sub
+ * state is taken; callers must unlock with the sub state that
+ * xfrm_sub_state_lock() returned.
  */
 
 static inline void __xfrm_state_put(struct xfrm_state *x)
@@ -1820,10 +1818,10 @@ const struct xfrm_sub_state *xfrm_sub_state_get_const(const struct xfrm_state *x
 						      __u8 proto, __u16 session_id);
 struct xfrm_sub_state *xfrm_sub_state_lock(struct xfrm_state *x, __u8 proto,
 					   __u16 session_id);
-void xfrm_sub_state_unlock(struct xfrm_state *x, struct xfrm_sub_state *sx);
+void xfrm_sub_state_unlock(struct xfrm_sub_state *sx);
 struct xfrm_sub_state *xfrm_sub_state_lock_bh(struct xfrm_state *x, __u8 proto,
 					      __u16 session_id);
-void xfrm_sub_state_unlock_bh(struct xfrm_state *x, struct xfrm_sub_state *sx);
+void xfrm_sub_state_unlock_bh(struct xfrm_sub_state *sx);
 int xfrm_sub_state_alloc(struct xfrm_state *x, __u8 proto, struct nlattr *rta);
 struct xfrm_state *xfrm_state_alloc(struct net *net);
 void xfrm_state_free(struct xfrm_state *x);
@@ -2194,7 +2192,6 @@ static inline int xfrm_migrate_sub_state(struct xfrm_state *x,
 {
 	struct xfrm_sub_state_rcu *rsx;
 
-	lockdep_assert_held(&orig->lock);
 	lockdep_assert_held(&orig->slock.lock);
 	if (x->id.proto != orig->id.proto)
 		return -EINVAL;
@@ -2202,7 +2199,7 @@ static inline int xfrm_migrate_sub_state(struct xfrm_state *x,
 	x->curlft = orig->curlft;
 	rsx = rcu_replace_pointer(orig->rsx,
 				  rcu_dereference_protected(x->rsx, 1),
-				  lockdep_is_held(&orig->lock));
+				  rcu_read_lock_held());
 	rcu_assign_pointer(x->rsx, rsx);
 	return 0;
 }

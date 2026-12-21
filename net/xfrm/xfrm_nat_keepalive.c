@@ -214,7 +214,7 @@ static void nat_keepalive_work_single(struct xfrm_state *x,
 
 unlock:
 	write_sequnlock(&x->slock);
-	xfrm_sub_state_unlock(x, sx);
+	xfrm_sub_state_unlock(sx);
 
 	if (send_keepalive)
 		nat_keepalive_send(&ka);

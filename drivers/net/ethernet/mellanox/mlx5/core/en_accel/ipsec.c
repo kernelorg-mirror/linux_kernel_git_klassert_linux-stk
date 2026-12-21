@@ -87,7 +87,7 @@ static void mlx5e_ipsec_handle_sw_limits(struct work_struct *_work)
 	if (!sx)
 		return;
 	xfrm_state_check_expire(x, sx);
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 
 	queue_delayed_work(sa_entry->ipsec->wq, &dwork->dwork,
 			   MLX5_IPSEC_RESCHED);
@@ -102,10 +102,10 @@ static bool mlx5e_ipsec_update_esn_state(struct mlx5e_ipsec_sa_entry *sa_entry)
 	u8 overlap;
 	bool changed = false;
 
-	lockdep_assert_held(&x->lock);
 	sx = xfrm_sub_state_get(x, x->id.proto, 0);
 	if (!sx)
 		goto out;
+	lockdep_assert_held(&sx->lock);
 
 	switch (x->xso.dir) {
 	case XFRM_DEV_OFFLOAD_IN:
@@ -416,10 +416,10 @@ int mlx5e_ipsec_build_accel_xfrm_attrs(struct mlx5e_ipsec_sa_entry *sa_entry,
 	int ivsize;
 	u32 replay_window;
 
-	lockdep_assert_held(&x->lock);
 	sx = xfrm_sub_state_get(x, x->id.proto, 0);
 	if (!sx)
 		return -ENOENT;
+	lockdep_assert_held(&sx->lock);
 	replay_window = sx->replay_esn->replay_window;
 
 	memset(attrs, 0, sizeof(*attrs));
@@ -524,7 +524,7 @@ static int mlx5e_xfrm_validate_state(struct mlx5_core_dev *mdev,
 	}
 
 	replay_window = sx->replay_esn->replay_window;
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 
 	if (x->props.aalgo != SADB_AALG_NONE) {
 		NL_SET_ERR_MSG_MOD(extack, "Cannot offload authenticated xfrm states");
@@ -895,7 +895,7 @@ static int mlx5e_xfrm_add_state(struct net_device *dev,
 		sa_entry->esn_state.esn = 1;
 
 	err = mlx5e_ipsec_build_accel_xfrm_attrs(sa_entry, &sa_entry->attrs);
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 	if (err)
 		goto unblock_encap;
 
@@ -995,7 +995,7 @@ static void mlx5e_xfrm_free_state(struct net_device *dev, struct xfrm_state *x)
 		return;
 	sa_entry = to_ipsec_sa_entry(x);
 	WRITE_ONCE(x->xso.offload_handle, 0);
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 	if (!sa_entry)
 		return;
 	ipsec = sa_entry->ipsec;
@@ -1220,7 +1220,7 @@ static void mlx5e_xfrm_update_stats(struct xfrm_state *x)
 	success_bytes = bytes - auth_bytes - trailer_bytes - replay_bytes;
 	sx->curlbt.bytes += success_bytes - headers * success_packets;
 out:
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 }
 
 static __be32 word_to_mask(int prefix)

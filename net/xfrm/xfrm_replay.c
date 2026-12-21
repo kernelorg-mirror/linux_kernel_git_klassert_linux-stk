@@ -988,7 +988,7 @@ int xfrm_init_replay(struct xfrm_state *x, struct netlink_ext_ack *extack)
 	if (!sx)
 		return -ENOENT;
 	err = __xfrm_init_replay(x, sx, extack);
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 	return err;
 }
 EXPORT_SYMBOL(xfrm_init_replay);

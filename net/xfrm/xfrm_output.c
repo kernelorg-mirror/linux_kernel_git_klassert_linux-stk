@@ -566,7 +566,7 @@ static int xfrm_output_one(struct sk_buff *skb, int err)
 		sx->curlbt.packets++;
 		sx->lastused = ktime_get_real_seconds();
 
-		xfrm_sub_state_unlock_bh(x, sx);
+		xfrm_sub_state_unlock_bh(sx);
 
 		skb_dst_force(skb);
 		if (!skb_dst(skb)) {
@@ -605,7 +605,7 @@ resume:
 	return 0;
 
 error:
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 error_nolock:
 	kfree_skb(skb);
 out:

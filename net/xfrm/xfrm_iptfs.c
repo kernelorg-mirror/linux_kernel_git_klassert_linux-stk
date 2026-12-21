@@ -1776,12 +1776,13 @@ done:
  *
  * Return: true if packet enqueued.
  */
-static bool iptfs_enqueue(struct xfrm_iptfs_data *xtfs, struct sk_buff *skb)
+static bool iptfs_enqueue(struct xfrm_iptfs_data *xtfs, struct sk_buff *skb,
+			  struct xfrm_sub_state *sx)
 {
 	u64 newsz = xtfs->queue_size + skb->len;
 	struct iphdr *iph;
 
-	assert_spin_locked(&xtfs->x->lock);
+	assert_spin_locked(&sx->lock);
 
 	if (newsz > xtfs->cfg.max_queue_size)
 		return false;
@@ -1923,7 +1924,7 @@ nospace:
 		}
 
 		/* Enqueue to send in tunnel */
-		ok = iptfs_enqueue(xtfs, skb);
+		ok = iptfs_enqueue(xtfs, skb, sx);
 		if (!ok)
 			goto nospace;
 
@@ -1937,7 +1938,7 @@ nospace:
 		trace_iptfs_timer_start(xtfs, xtfs->init_delay_ns);
 	}
 
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 	return 0;
 }
 
@@ -2364,7 +2365,7 @@ static enum hrtimer_restart iptfs_delay_timer(struct hrtimer *me)
 	skb_queue_splice_init(&xtfs->queue, &list);
 	xtfs->queue_size = 0;
 	settime = xtfs->iptfs_settime;
-	xfrm_sub_state_unlock(x, sx);
+	xfrm_sub_state_unlock(sx);
 
 	/* After the above unlock, packets can begin queuing again, and the
 	 * timer can be set again, from another CPU either in softirq or user
@@ -2767,7 +2768,7 @@ static void iptfs_destroy_state(struct xfrm_state *x)
 
 	__skb_queue_head_init(&list);
 	skb_queue_splice_init(&xtfs->queue, &list);
-	xfrm_sub_state_unlock_bh(xtfs->x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 
 	while ((skb = __skb_dequeue(&list)))
 		kfree_skb(skb);

@@ -932,11 +932,10 @@ static int xfrm_update_ae_params(struct xfrm_state *x, struct nlattr **attrs,
 	struct nlattr *mt = attrs[XFRMA_MTIMER_THRESH];
 	unsigned int i;
 
-	if (x->id.proto != IPPROTO_EESP)
-		lockdep_assert_held(&x->lock);
-	rsx = rcu_dereference_check(x->rsx, lockdep_is_held(&x->lock));
+	rsx = rcu_dereference_check(x->rsx, rcu_read_lock_held());
 	if (!rsx)
 		return -ENOENT;
+	lockdep_assert_held(&rsx->sx->lock);
 
 	if (re) {
 		replay_esn = nla_data(re);
@@ -1133,7 +1132,7 @@ static struct xfrm_state *xfrm_state_construct(struct net *net,
 		goto error;
 	}
 	err = xfrm_update_ae_params(x, attrs, 0);
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 	if (err)
 		goto error;
 
@@ -1664,7 +1663,7 @@ static int dump_one_state(struct xfrm_state *x, int count, void *ptr)
 		return -ENOENT;
 	}
 	err = copy_to_user_state_extra(x, p, skb, sx);
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 	if (err) {
 		nlmsg_cancel(skb, nlh);
 		return err;
@@ -3010,7 +3009,7 @@ static int xfrm_get_ae(struct sk_buff *skb, struct nlmsghdr *nlh,
 	}
 	r_skb = nlmsg_new(xfrm_aevent_msgsize(x, sx), GFP_ATOMIC);
 	if (r_skb == NULL) {
-		xfrm_sub_state_unlock_bh(x, sx);
+		xfrm_sub_state_unlock_bh(sx);
 		xfrm_state_put(x);
 		return -ENOMEM;
 	}
@@ -3021,7 +3020,7 @@ static int xfrm_get_ae(struct sk_buff *skb, struct nlmsghdr *nlh,
 	c.sx = sx;
 
 	err = build_aevent(r_skb, x, &c, sx);
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 	if (err < 0) {
 		xfrm_state_put(x);
 		kfree_skb(r_skb);
@@ -3076,7 +3075,7 @@ static int xfrm_new_ae(struct sk_buff *skb, struct nlmsghdr *nlh,
 	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
 	if (sx) {
 		err = xfrm_replay_verify_len(sx->replay_esn, re, extack);
-		xfrm_sub_state_unlock_bh(x, sx);
+		xfrm_sub_state_unlock_bh(sx);
 	} else {
 		err = -ENOENT;
 	}
@@ -3098,7 +3097,7 @@ static int xfrm_new_ae(struct sk_buff *skb, struct nlmsghdr *nlh,
 	 */
 	write_sequnlock(&x->slock);
 	if (err) {
-		xfrm_sub_state_unlock_bh(x, sx);
+		xfrm_sub_state_unlock_bh(sx);
 		goto out;
 	}
 
@@ -3109,7 +3108,7 @@ static int xfrm_new_ae(struct sk_buff *skb, struct nlmsghdr *nlh,
 	c.data.aevent = XFRM_AE_CU;
 	c.sx = sx;
 	km_state_notify(x, &c);
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 	err = 0;
 out:
 	xfrm_state_put(x);
@@ -3258,7 +3257,7 @@ static int xfrm_add_sa_expire(struct sk_buff *skb, struct nlmsghdr *nlh,
 	 * expiry timer takes the write seqlock in softirq
 	 * context.
 	 */
-	xfrm_sub_state_unlock(x, sx);
+	xfrm_sub_state_unlock(sx);
 	if (ue->hard) {
 		__xfrm_state_delete(x);
 		xfrm_audit_state_delete(x, 1, true);
@@ -3271,7 +3270,7 @@ static int xfrm_add_sa_expire(struct sk_buff *skb, struct nlmsghdr *nlh,
 
 out_unlock:
 	write_sequnlock(&x->slock);
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 	xfrm_state_put(x);
 	return err;
 }
@@ -4366,7 +4365,7 @@ static int xfrm_notify_sa(struct xfrm_state *x, const struct km_event *c)
 
 	skb = nlmsg_new(len, GFP_ATOMIC);
 	if (!skb) {
-		xfrm_sub_state_unlock_bh(x, sx);
+		xfrm_sub_state_unlock_bh(sx);
 		return -ENOMEM;
 	}
 
@@ -4395,7 +4394,7 @@ static int xfrm_notify_sa(struct xfrm_state *x, const struct km_event *c)
 	}
 	err = copy_to_user_state_extra(x, p, skb, sx);
 out_unlock:
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 	if (err)
 		goto out_free_skb;
 

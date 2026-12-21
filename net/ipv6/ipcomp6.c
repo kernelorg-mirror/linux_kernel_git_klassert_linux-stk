@@ -80,7 +80,13 @@ static struct xfrm_state *ipcomp6_tunnel_create(struct xfrm_state *x)
 	t = xfrm_state_alloc(net);
 	if (!t)
 		goto out;
-	lockdep_set_class(&t->lock, &xfrm_state_lock_key);
+	{
+		struct xfrm_sub_state_rcu *rsx;
+
+		rsx = rcu_dereference_protected(t->rsx, 1);
+		if (rsx && rsx->sx)
+			lockdep_set_class(&rsx->sx->lock, &xfrm_state_lock_key);
+	}
 	/* Both seqlock classes must differ from the parent SA's. */
 	seqlock_init(&t->slock);
 

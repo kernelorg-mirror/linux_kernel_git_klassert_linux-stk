@@ -296,13 +296,13 @@ int xfrm6_input_addr(struct sk_buff *skb, xfrm_address_t *daddr,
 		if ((!i || (x->props.flags & XFRM_STATE_WILDRECV)) &&
 		    likely(x->km.state == XFRM_STATE_VALID) &&
 		    !xfrm_state_check_expire(x, sx)) {
-			xfrm_sub_state_unlock(x, sx);
+			xfrm_sub_state_unlock(sx);
 			if (x->type->input(x, skb) > 0) {
 				/* found a valid state */
 				break;
 			}
 		} else
-			xfrm_sub_state_unlock(x, sx);
+			xfrm_sub_state_unlock(sx);
 
 		xfrm_state_put(x);
 		x = NULL;
@@ -325,7 +325,7 @@ int xfrm6_input_addr(struct sk_buff *skb, xfrm_address_t *daddr,
 	sx->curlbt.bytes += skb->len;
 	sx->curlbt.packets++;
 
-	xfrm_sub_state_unlock(x, sx);
+	xfrm_sub_state_unlock(sx);
 
 	return 1;
 

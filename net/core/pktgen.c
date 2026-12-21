@@ -2738,7 +2738,7 @@ static int pktgen_output_ipsec(struct sk_buff *skb, struct pktgen_dev *pkt_dev)
 	}
 	sx->curlbt.bytes += skb->len;
 	sx->curlbt.packets++;
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 error:
 	return err;
 }

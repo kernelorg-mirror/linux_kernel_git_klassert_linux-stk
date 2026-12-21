@@ -556,7 +556,7 @@ int xfrm_input(struct sk_buff *skb, int nexthdr, __be32 spi, int encap_type)
 					}
 
 					sx->stats.integrity_failed++;
-					xfrm_sub_state_unlock(x, sx);
+					xfrm_sub_state_unlock(sx);
 
 					XFRM_INC_STATS(net, LINUX_MIB_XFRMINSTATEPROTOERROR);
 					goto drop;
@@ -713,7 +713,7 @@ process:
 		}
 
 		if (!crypto_done) {
-			xfrm_sub_state_unlock(x, sx);
+			xfrm_sub_state_unlock(sx);
 			dev_hold(skb->dev);
 
 			nexthdr = x->type->input(x, skb);
@@ -764,7 +764,7 @@ resume:
 		sx->curlbt.packets++;
 		sx->lastused = ktime_get_real_seconds();
 
-		xfrm_sub_state_unlock(x, sx);
+		xfrm_sub_state_unlock(sx);
 
 		XFRM_MODE_SKB_CB(skb)->protocol = nexthdr;
 
@@ -843,7 +843,7 @@ resume_decapped:
 	}
 
 drop_unlock:
-	xfrm_sub_state_unlock(x, sx);
+	xfrm_sub_state_unlock(sx);
 drop:
 	if (async)
 		dev_put(dev);

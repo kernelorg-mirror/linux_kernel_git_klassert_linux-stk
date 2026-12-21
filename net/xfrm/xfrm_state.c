@@ -759,7 +759,7 @@ out:
 		sx = xfrm_sub_state_lock(x, x->id.proto, 0);
 		if (sx) {
 			km_state_expired(x, sx, notify, 0);
-			xfrm_sub_state_unlock(x, sx);
+			xfrm_sub_state_unlock(sx);
 		}
 	}
 	return ret;
@@ -772,9 +772,7 @@ struct xfrm_sub_state *xfrm_sub_state_get(struct xfrm_state *x, __u8 proto,
 {
 	struct xfrm_sub_state_rcu *rsx;
 
-	rsx = rcu_dereference_check(x->rsx,
-				    lockdep_is_held(&x->lock) ||
-				    rcu_read_lock_held());
+	rsx = rcu_dereference_check(x->rsx, rcu_read_lock_held());
 	if (!rsx)
 		return NULL;
 
@@ -810,21 +808,15 @@ struct xfrm_sub_state *xfrm_sub_state_lock(struct xfrm_state *x, __u8 proto,
 		return NULL;
 	}
 
-	if (proto == IPPROTO_EESP)
-		spin_lock(&sx->lock);
-	else
-		spin_lock(&x->lock);
+	spin_lock(&sx->lock);
 
 	return sx;
 }
 EXPORT_SYMBOL(xfrm_sub_state_lock);
 
-void xfrm_sub_state_unlock(struct xfrm_state *x, struct xfrm_sub_state *sx)
+void xfrm_sub_state_unlock(struct xfrm_sub_state *sx)
 {
-	if (x->id.proto == IPPROTO_EESP)
-		spin_unlock(&sx->lock);
-	else
-		spin_unlock(&x->lock);
+	spin_unlock(&sx->lock);
 	rcu_read_unlock();
 }
 EXPORT_SYMBOL(xfrm_sub_state_unlock);
@@ -842,9 +834,9 @@ struct xfrm_sub_state *xfrm_sub_state_lock_bh(struct xfrm_state *x, __u8 proto,
 }
 EXPORT_SYMBOL(xfrm_sub_state_lock_bh);
 
-void xfrm_sub_state_unlock_bh(struct xfrm_state *x, struct xfrm_sub_state *sx)
+void xfrm_sub_state_unlock_bh(struct xfrm_sub_state *sx)
 {
-	xfrm_sub_state_unlock(x, sx);
+	xfrm_sub_state_unlock(sx);
 	local_bh_enable();
 }
 EXPORT_SYMBOL(xfrm_sub_state_unlock_bh);
@@ -923,7 +915,6 @@ struct xfrm_state *xfrm_state_alloc(struct net *net)
 		refcount_set(&x->refcnt, 1);
 		atomic_set(&x->tunnel_users, 0);
 		INIT_LIST_HEAD(&x->km.all);
-		spin_lock_init(&x->lock);
 		seqlock_init(&x->slock);
 		INIT_HLIST_NODE(&x->state_cache);
 		INIT_HLIST_NODE(&x->bydst);
@@ -2213,7 +2204,7 @@ static int xfrm_prepare_sub_state(struct xfrm_state *x, struct xfrm_state *orig)
 		seq = read_seqbegin(&orig->slock);
 		x->curlft = orig->curlft;
 	} while (read_seqretry(&orig->slock, seq));
-	xfrm_sub_state_unlock_bh(orig, sx);
+	xfrm_sub_state_unlock_bh(sx);
 
 	return xfrm_sub_state_alloc(x, x->id.proto, esn ? &replay_attr.nla : NULL);
 }
@@ -2426,9 +2417,12 @@ int xfrm_state_migrate_install(struct xfrm_state *x,
 			       const struct xfrm_migrate *m,
 			       struct netlink_ext_ack *extack)
 {
+	struct xfrm_sub_state *sx;
 	int err;
 
-	spin_lock_bh(&x->lock);
+	sx = xfrm_sub_state_lock_bh(x, x->id.proto, 0);
+	if (!sx)
+		return -EINVAL;
 	write_seqlock(&x->slock);
 	if (x->km.state != XFRM_STATE_VALID) {
 		NL_SET_ERR_MSG(extack, "State already deleted or expired");
@@ -2450,7 +2444,7 @@ int xfrm_state_migrate_install(struct xfrm_state *x,
 		err = xfrm_migrate_sub_state(xc, x);
 unlock:
 	write_sequnlock(&x->slock);
-	spin_unlock_bh(&x->lock);
+	xfrm_sub_state_unlock_bh(sx);
 	if (err)
 		goto error;
 
@@ -2622,7 +2616,7 @@ out:
 
 fail:
 	write_sequnlock(&x1->slock);
-	xfrm_sub_state_unlock_bh(x1, sx);
+	xfrm_sub_state_unlock_bh(sx);
 
 out_put:
 	xfrm_state_put(x1);
@@ -2634,10 +2628,7 @@ EXPORT_SYMBOL(xfrm_state_update);
 static int __xfrm_state_check_expire(struct xfrm_state *x,
 				     struct xfrm_sub_state *sx)
 {
-	if (x->id.proto != IPPROTO_EESP)
-		lockdep_assert_held(&x->lock);
-	else
-		lockdep_assert_held(&sx->lock);
+	lockdep_assert_held(&sx->lock);
 	lockdep_assert_held(&x->slock.lock);
 
 	if (x->km.state != XFRM_STATE_VALID)
@@ -2692,7 +2683,7 @@ int xfrm_state_check_expire(struct xfrm_state *x, struct xfrm_sub_state *sx)
 		if (!check && x->xso.type != XFRM_DEV_OFFLOAD_PACKET)
 			return 0;
 	} else {
-		lockdep_assert_held(&x->lock);
+		lockdep_assert_held(&sx->lock);
 	}
 
 	write_seqlock(&x->slock);
@@ -3206,7 +3197,7 @@ static void xfrm_replay_timer_handler(struct timer_list *t)
 		}
 	}
 
-	xfrm_sub_state_unlock_bh(x, sx);
+	xfrm_sub_state_unlock_bh(sx);
 }
 
 static LIST_HEAD(xfrm_km_list);
