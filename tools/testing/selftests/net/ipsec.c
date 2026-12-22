@@ -73,6 +73,56 @@ static int nsfd_childb	= -1;
 static long page_size;
 
 /*
+ * EESP uses the CPU id as the Sub SA session id, so an EESP SA needs a
+ * Sub SA for every possible CPU.  The kernel requires the same, based on
+ * nr_cpu_ids (the highest possible CPU id + 1).
+ */
+static unsigned int ipsec_nr_cpus(void)
+{
+	unsigned int max_cpu = 0;
+	bool parsed = false;
+	FILE *f;
+
+	f = fopen("/sys/devices/system/cpu/possible", "r");
+	if (f) {
+		char buf[256];
+
+		if (fgets(buf, sizeof(buf), f)) {
+			char *p = buf;
+
+			while (*p) {
+				unsigned long lo, hi;
+				char *end;
+
+				lo = strtoul(p, &end, 10);
+				if (end == p)
+					break;
+				p = end;
+				hi = lo;
+				if (*p == '-') {
+					p++;
+					hi = strtoul(p, &end, 10);
+					p = end;
+				}
+				if (hi > max_cpu)
+					max_cpu = hi;
+				parsed = true;
+				if (*p != ',')
+					break;
+				p++;
+			}
+		}
+		fclose(f);
+	}
+
+	if (parsed)
+		return max_cpu + 1;
+
+	return sysconf(_SC_NPROCESSORS_CONF) > 0 ?
+	       (unsigned int)sysconf(_SC_NPROCESSORS_CONF) : 1;
+}
+
+/*
  * ksft_cnt is static in kselftest, so isn't shared with children.
  * We have to send a test result back to parent and count there.
  * results_fd is a pipe with test feedback from children.
@@ -553,7 +603,8 @@ struct xfrm_desc {
 	char		ae_algo[ALGO_LEN];
 	unsigned int	icv_len;
 	unsigned int	iv_len;
-	/* unsigned key_len; */
+	unsigned int	sskdf_key_len;
+	bool		sskdf;
 };
 
 /*
@@ -943,6 +994,11 @@ static int xfrm_state_pack_algo(struct nlmsghdr *nh, size_t req_sz,
 		if (xfrm_fill_key(desc->ae_algo, alg.u.aead.alg_key,
 					sizeof(alg.buf), &alg.u.aead.alg_key_len))
 			return -1;
+		if (desc->sskdf) {
+			desc->sskdf_key_len = alg.u.aead.alg_key_len / 8;
+			randomize_buffer(alg.u.aead.alg_key, 32);
+			alg.u.aead.alg_key_len = 32 * 8;
+		}
 		type = XFRMA_ALG_AEAD;
 		break;
 	default:
@@ -1017,6 +1073,26 @@ static int xfrm_state_add(int xfrm_sock, uint32_t seq, uint32_t spi,
 		if (rtattr_pack(&req.nh, sizeof(req), XFRMA_REPLAY_ESN_VAL,
 				&replay_esn, sizeof(replay_esn)))
 			return -1;
+
+		if (desc->sskdf) {
+			struct xfrm_subsa_info subsa = {
+				.max = ipsec_nr_cpus(),
+				.type = XFRM_SUBSA_TYPE_CPU,
+			};
+			struct xfrm_eesp_sskdf sskdf = {
+				.algo = XFRM_EESP_SSKDF_HKDF_SHA2_256,
+				.key_len = desc->sskdf_key_len,
+			};
+
+			if (rtattr_pack(&req.nh, sizeof(req), XFRMA_SUB_SA,
+					&subsa, sizeof(subsa)))
+				return -1;
+
+			if (rtattr_pack(&req.nh, sizeof(req),
+					XFRMA_EESP_SSKDF, &sskdf,
+					sizeof(sskdf)))
+				return -1;
+		}
 	}
 
 	if (send(xfrm_sock, &req, req.nh.nlmsg_len, 0) < 0) {
@@ -2170,7 +2246,7 @@ static int write_desc(int proto, int test_desc_fd,
 }
 
 static int write_desc_ae(int proto, int test_desc_fd,
-		struct xfrm_aead_desc *ae)
+		struct xfrm_aead_desc *ae, bool sskdf)
 {
 	struct xfrm_desc desc = {};
 
@@ -2178,6 +2254,7 @@ static int write_desc_ae(int proto, int test_desc_fd,
 	desc.proto = proto;
 	desc.icv_len = ae->icv_len;
 	desc.iv_len = ae->iv_len;
+	desc.sskdf = sskdf;
 
 	strncpy(desc.ae_algo, ae->ae_algo, ALGO_LEN - 1);
 
@@ -2204,7 +2281,7 @@ char *e_list[] = {
 
 const unsigned int proto_plan = ARRAY_SIZE(ah_list) + ARRAY_SIZE(comp_list) \
 				+ (ARRAY_SIZE(ah_list) * ARRAY_SIZE(e_list)) \
-				+ ARRAY_SIZE(ae_list) + ARRAY_SIZE(ae_list);
+				+ ARRAY_SIZE(ae_list) + 2 * ARRAY_SIZE(ae_list);
 
 static int write_proto_plan(int fd, int proto)
 {
@@ -2234,13 +2311,17 @@ static int write_proto_plan(int fd, int proto)
 			}
 		}
 		for (i = 0; i < ARRAY_SIZE(ae_list); i++) {
-			if (write_desc_ae(proto, fd, &ae_list[i]))
+			if (write_desc_ae(proto, fd, &ae_list[i], false))
 				return -1;
 		}
 		break;
 	case IPPROTO_EESP:
 		for (i = 0; i < ARRAY_SIZE(ae_list); i++) {
-			if (write_desc_ae(proto, fd, &ae_list[i]))
+			if (write_desc_ae(proto, fd, &ae_list[i], false))
+				return -1;
+		}
+		for (i = 0; i < ARRAY_SIZE(ae_list); i++) {
+			if (write_desc_ae(proto, fd, &ae_list[i], true))
 				return -1;
 		}
 		break;
