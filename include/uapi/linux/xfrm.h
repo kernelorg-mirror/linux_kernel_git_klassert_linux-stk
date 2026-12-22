@@ -335,6 +335,7 @@ enum xfrm_attr_type_t {
 	XFRMA_IPTFS_PKT_SIZE,	/* __u32 out: size of outer packet, 0 for PMTU */
 	XFRMA_SUB_SA,		/* struct xfrm_subsa_info */
 	XFRMA_SUB_SA_ID,	/* __u16 */
+	XFRMA_EESP_SSKDF,	/* struct xfrm_eesp_sskdf */
 	__XFRMA_MAX
 
 #define XFRMA_OUTPUT_MARK XFRMA_SET_MARK	/* Compatibility */
@@ -347,6 +348,20 @@ struct xfrm_subsa_info {
 
 #define XFRM_SUBSA_TYPE_CPU	1
 #define XFRM_SUBSA_TYPE_QOS	2
+};
+
+enum xfrm_eesp_sskdf_algo {
+	XFRM_EESP_SSKDF_NONE = 0,
+	XFRM_EESP_SSKDF_HKDF_SHA2_256 = 1,
+	XFRM_EESP_SSKDF_HKDF_SHA2_384 = 2,
+	XFRM_EESP_SSKDF_HKDF_SHA2_512 = 3,
+	__XFRM_EESP_SSKDF_MAX
+};
+
+struct xfrm_eesp_sskdf {
+	__u8	algo;
+	__u8	reserved;
+	__u16	key_len;
 };
 
 struct xfrm_mark {

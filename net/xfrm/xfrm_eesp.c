@@ -2,6 +2,7 @@
 
 #include <crypto/aead.h>
 #include <crypto/authenc.h>
+#include <crypto/hkdf.h>
 #include <linux/err.h>
 #include <linux/module.h>
 #include <net/ip.h>
@@ -22,6 +23,54 @@
 #include <linux/skbuff_ref.h>
 
 #include <linux/highmem.h>
+
+struct eesp_sskdf_params {
+	const char *hash_name;
+	unsigned int key_size;
+};
+
+static const struct eesp_sskdf_params eesp_sskdf_params[__XFRM_EESP_SSKDF_MAX] = {
+	[XFRM_EESP_SSKDF_HKDF_SHA2_256] = {
+		.hash_name = "hmac(sha256)",
+		.key_size = 32,
+	},
+	[XFRM_EESP_SSKDF_HKDF_SHA2_384] = {
+		.hash_name = "hmac(sha384)",
+		.key_size = 48,
+	},
+	[XFRM_EESP_SSKDF_HKDF_SHA2_512] = {
+		.hash_name = "hmac(sha512)",
+		.key_size = 64,
+	},
+};
+
+static const struct eesp_sskdf_params *eesp_sskdf_get_params(u8 algo)
+{
+	if (algo == XFRM_EESP_SSKDF_NONE || algo >= ARRAY_SIZE(eesp_sskdf_params))
+		return NULL;
+
+	if (!eesp_sskdf_params[algo].hash_name)
+		return NULL;
+
+	return &eesp_sskdf_params[algo];
+}
+
+static struct crypto_aead *eesp_sub_state_aead(struct xfrm_state *x,
+					       u16 session_id)
+{
+	struct crypto_aead *aead;
+	struct xfrm_sub_state *sx;
+
+	if (!x->sskdf.algo)
+		return x->data;
+
+	rcu_read_lock();
+	sx = xfrm_sub_state_get(x, x->id.proto, session_id);
+	aead = sx ? sx->aead : NULL;
+	rcu_read_unlock();
+
+	return aead;
+}
 
 /*
  * Allocate an AEAD request structure with extra space for SG and IV.
@@ -428,7 +477,7 @@ int eesp_output_tail(struct xfrm_state *x, struct sk_buff *skb, struct eesp_info
 	struct scatterlist *sg, *dsg;
 	int err = -ENOMEM;
 
-	aead = x->data;
+	aead = eesp->aead;
 	ivlen = crypto_aead_ivsize(aead);
 	assoclen = sizeof(struct ip_eesp_hdr) + sizeof(struct ip_eesp_peer_hdr) - ivlen;
 
@@ -547,12 +596,16 @@ int eesp_output(struct xfrm_state *x, struct sk_buff *skb)
 	eesp.inplace = true;
 	eesp.session_id = EESP_SKB_CB(skb)->session_id;
 
+	eesp.aead = eesp_sub_state_aead(x, eesp.session_id);
+	if (!eesp.aead)
+		return -ENOENT;
+
 	eesp.proto = *skb_mac_header(skb);
 	*skb_mac_header(skb) = IPPROTO_EESP;
 
 	/* skb is pure payload to encrypt */
 
-	aead = x->data;
+	aead = eesp.aead;
 	alen = crypto_aead_authsize(aead);
 
 	pyld_hdrlen = 0;
@@ -792,8 +845,7 @@ int eesp_input(struct xfrm_state *x, struct sk_buff *skb)
 	struct aead_request *req;
 	struct sk_buff *trailer;
 	struct ip_eesp_hdr *eesph;
-	int ivlen = crypto_aead_ivsize(aead);
-	int alen = crypto_aead_authsize(aead);
+	int ivlen, alen;
 	int hlen = sizeof(struct ip_eesp_hdr) + sizeof(struct ip_eesp_peer_hdr);
 	int elen = skb->len - hlen;
 	int nfrags;
@@ -818,6 +870,15 @@ int eesp_input(struct xfrm_state *x, struct sk_buff *skb)
 	if (eesph->flags & IP_EESP_RESERVED ||
 	    (eesph->flags & IP_EESP_VERSION_MASK) != IP_EESP_VERSION_0)
 		goto out;
+
+	aead = eesp_sub_state_aead(x, be16_to_cpu(eesph->session_id));
+	if (!aead) {
+		err = -ENOENT;
+		goto out;
+	}
+
+	ivlen = crypto_aead_ivsize(aead);
+	alen = crypto_aead_authsize(aead);
 
 	/* The encrypted data must at least contain the authentication tag. */
 	if (elen <= alen)
@@ -918,6 +979,29 @@ int eesp_init_aead(struct xfrm_state *x, struct netlink_ext_ack *extack)
 		return -EINVAL;
 	}
 
+	if (x->sskdf.algo) {
+		const struct eesp_sskdf_params *params;
+
+		params = eesp_sskdf_get_params(x->sskdf.algo);
+		if (!params) {
+			NL_SET_ERR_MSG(extack, "EESP: unsupported SSKDF algorithm");
+			return -EINVAL;
+		}
+
+		if (x->aead->alg_key_len != params->key_size * 8) {
+			NL_SET_ERR_MSG(extack,
+				       "EESP: invalid SSKDF root key length");
+			return -EINVAL;
+		}
+
+		if (!x->sskdf.key_len ||
+		    x->sskdf.key_len > 255 * params->key_size) {
+			NL_SET_ERR_MSG(extack,
+				       "EESP: invalid SSKDF key length");
+			return -EINVAL;
+		}
+	}
+
 	aead = crypto_alloc_aead(aead_name, 0, 0);
 	err = PTR_ERR(aead);
 	if (IS_ERR(aead))
@@ -932,10 +1016,12 @@ int eesp_init_aead(struct xfrm_state *x, struct netlink_ext_ack *extack)
 		goto error_free;
 	}
 
-	err = crypto_aead_setkey(aead, x->aead->alg_key,
-				 (x->aead->alg_key_len + 7) / 8);
-	if (err)
-		goto error_free;
+	if (!x->sskdf.algo) {
+		err = crypto_aead_setkey(aead, x->aead->alg_key,
+					 (x->aead->alg_key_len + 7) / 8);
+		if (err)
+			goto error_free;
+	}
 
 	err = crypto_aead_setauthsize(aead, x->aead->alg_icv_len / 8);
 	if (err)
@@ -951,6 +1037,94 @@ error:
 	return err;
 }
 EXPORT_SYMBOL_GPL(eesp_init_aead);
+
+int eesp_sub_state_init(struct xfrm_state *x, struct xfrm_sub_state *sx)
+{
+	const struct eesp_sskdf_params *params;
+	struct crypto_aead *aead;
+	struct crypto_shash *hmac;
+	char aead_name[CRYPTO_MAX_ALG_NAME];
+	struct kvec info;
+	__be16 session_id;
+	int err;
+	u8 *key;
+
+	if (!x->sskdf.algo)
+		return 0;
+
+	if (!x->aead || !x->geniv)
+		return -EINVAL;
+
+	params = eesp_sskdf_get_params(x->sskdf.algo);
+	if (!params)
+		return -EINVAL;
+
+	if (snprintf(aead_name, CRYPTO_MAX_ALG_NAME, "%s(%s)",
+		     x->geniv, x->aead->alg_name) >= CRYPTO_MAX_ALG_NAME)
+		return -ENAMETOOLONG;
+
+	key = kmalloc(x->sskdf.key_len, GFP_KERNEL);
+	if (!key)
+		return -ENOMEM;
+
+	hmac = crypto_alloc_shash(params->hash_name, 0, 0);
+	if (IS_ERR(hmac)) {
+		err = PTR_ERR(hmac);
+		goto error_free_key;
+	}
+
+	err = crypto_shash_setkey(hmac, x->aead->alg_key,
+				  (x->aead->alg_key_len + 7) / 8);
+	if (err)
+		goto error_free_hmac;
+
+	session_id = cpu_to_be16(sx->id);
+	info.iov_base = &session_id;
+	info.iov_len = sizeof(session_id);
+	err = crypto_hkdf_expand(hmac, &info, 1, key, x->sskdf.key_len);
+	if (err)
+		goto error_free_hmac;
+
+	aead = crypto_alloc_aead(aead_name, 0, 0);
+	err = PTR_ERR(aead);
+	if (IS_ERR(aead))
+		goto error_free_hmac;
+
+	err = crypto_aead_setkey(aead, key, x->sskdf.key_len);
+	if (err)
+		goto error_free_aead;
+
+	err = crypto_aead_setauthsize(aead, x->aead->alg_icv_len / 8);
+	if (err)
+		goto error_free_aead;
+
+	sx->aead = aead;
+
+	memzero_explicit(key, x->sskdf.key_len);
+	kfree(key);
+	crypto_free_shash(hmac);
+	return 0;
+
+error_free_aead:
+	crypto_free_aead(aead);
+error_free_hmac:
+	crypto_free_shash(hmac);
+error_free_key:
+	memzero_explicit(key, x->sskdf.key_len);
+	kfree(key);
+	return err;
+}
+EXPORT_SYMBOL_GPL(eesp_sub_state_init);
+
+void eesp_sub_state_destroy(struct xfrm_sub_state *sx)
+{
+	if (!sx->aead)
+		return;
+
+	crypto_free_aead(sx->aead);
+	sx->aead = NULL;
+}
+EXPORT_SYMBOL_GPL(eesp_sub_state_destroy);
 
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Generic EESP");

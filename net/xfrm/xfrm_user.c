@@ -810,6 +810,45 @@ static int attach_subsa_info(struct xfrm_state *x, struct nlattr *rta,
 	return 0;
 }
 
+static int attach_sskdf_info(struct xfrm_state *x, struct nlattr *rta,
+			     struct netlink_ext_ack *extack)
+{
+	struct xfrm_eesp_sskdf *sskdf;
+
+	if (!rta)
+		return 0;
+
+	if (x->id.proto != IPPROTO_EESP) {
+		NL_SET_ERR_MSG(extack, "SSKDF is only supported for EESP");
+		return -EINVAL;
+	}
+
+	if (nla_len(rta) < sizeof(*sskdf)) {
+		NL_SET_ERR_MSG(extack, "Invalid SSKDF attribute length");
+		return -EINVAL;
+	}
+
+	sskdf = nla_data(rta);
+	if (sskdf->reserved) {
+		NL_SET_ERR_MSG(extack, "Reserved SSKDF field must be zero");
+		return -EINVAL;
+	}
+
+	if (sskdf->algo >= __XFRM_EESP_SSKDF_MAX) {
+		NL_SET_ERR_MSG(extack, "Unsupported SSKDF algorithm");
+		return -EINVAL;
+	}
+
+	if (sskdf->algo != XFRM_EESP_SSKDF_NONE && !sskdf->key_len) {
+		NL_SET_ERR_MSG(extack, "Invalid SSKDF key length");
+		return -EINVAL;
+	}
+
+	x->sskdf = *sskdf;
+
+	return 0;
+}
+
 static inline int xfrm_replay_verify_len(struct xfrm_replay_state_esn *replay_esn,
 					 struct nlattr *rp,
 					 struct netlink_ext_ack *extack)
@@ -1048,6 +1087,36 @@ static struct xfrm_state *xfrm_state_construct(struct net *net,
 
 	if ((err = attach_aead(x, attrs[XFRMA_ALG_AEAD], extack)))
 		goto error;
+	err = attach_subsa_info(x, attrs[XFRMA_SUB_SA], extack);
+	if (err)
+		goto error;
+	err = attach_sskdf_info(x, attrs[XFRMA_EESP_SSKDF], extack);
+	if (err)
+		goto error;
+
+	if (x->id.proto == IPPROTO_EESP) {
+		if (x->subsa.max && !x->sskdf.algo) {
+			NL_SET_ERR_MSG(extack,
+				       "EESP sub SAs require an SSKDF");
+			err = -EINVAL;
+			goto error;
+		}
+
+		if (x->sskdf.algo && !x->subsa.max) {
+			NL_SET_ERR_MSG(extack,
+				       "EESP SSKDF requires sub SAs");
+			err = -EINVAL;
+			goto error;
+		}
+
+		if (x->subsa.max && x->subsa.max < nr_cpu_ids) {
+			NL_SET_ERR_MSG(extack,
+				       "EESP sub SAs must cover all possible CPUs");
+			err = -EINVAL;
+			goto error;
+		}
+	}
+
 	if ((err = attach_auth_trunc(&x->aalg, &x->props.aalgo,
 				     attrs[XFRMA_ALG_AUTH_TRUNC], extack)))
 		goto error;
@@ -1106,12 +1175,6 @@ static struct xfrm_state *xfrm_state_construct(struct net *net,
 			goto error;
 	}
 
-	if (attrs[XFRMA_SUB_SA]) {
-		err = attach_subsa_info(x, attrs[XFRMA_SUB_SA], extack);
-		if (err)
-			goto error;
-	}
-
 	err = xfrm_sub_state_alloc(x, x->id.proto, attrs[XFRMA_REPLAY_ESN_VAL]);
 	if (err)
 		goto error;
@@ -1139,6 +1202,13 @@ static struct xfrm_state *xfrm_state_construct(struct net *net,
 	xfrm_set_type_offload(x, attrs[XFRMA_OFFLOAD_DEV]);
 	/* configure the hardware if offload is requested */
 	if (attrs[XFRMA_OFFLOAD_DEV]) {
+		if (x->sskdf.algo) {
+			NL_SET_ERR_MSG(extack,
+				       "EESP SSKDF is not supported with offload");
+			err = -EOPNOTSUPP;
+			goto error;
+		}
+
 		err = xfrm_dev_state_add(net, x,
 					 nla_data(attrs[XFRMA_OFFLOAD_DEV]),
 					 extack);
@@ -1542,6 +1612,12 @@ static int copy_to_user_state_extra(struct xfrm_state *x,
 	}
 	if (x->subsa.max) {
 		ret = nla_put(skb, XFRMA_SUB_SA, sizeof(x->subsa), &x->subsa);
+		if (ret)
+			goto out;
+	}
+	if (x->sskdf.algo) {
+		ret = nla_put(skb, XFRMA_EESP_SSKDF, sizeof(x->sskdf),
+			      &x->sskdf);
 		if (ret)
 			goto out;
 	}
@@ -3956,6 +4032,7 @@ const struct nla_policy xfrma_policy[XFRMA_MAX+1] = {
 	[XFRMA_IPTFS_PKT_SIZE]	= { .type = NLA_U32 },
 	[XFRMA_SUB_SA]		= NLA_POLICY_MIN_LEN(sizeof(struct xfrm_subsa_info)),
 	[XFRMA_SUB_SA_ID]	= { .type = NLA_U16 },
+	[XFRMA_EESP_SSKDF]	= NLA_POLICY_MIN_LEN(sizeof(struct xfrm_eesp_sskdf)),
 };
 EXPORT_SYMBOL_GPL(xfrma_policy);
 
@@ -4310,6 +4387,8 @@ static inline unsigned int xfrm_sa_len(struct xfrm_state *x,
 		l += nla_total_size(sizeof(x->props.extra_flags));
 	if (x->subsa.max)
 		l += nla_total_size(sizeof(x->subsa));
+	if (x->sskdf.algo)
+		l += nla_total_size(sizeof(x->sskdf));
 	if (READ_ONCE(x->xso.dev))
 		l += nla_total_size(sizeof(struct xfrm_user_offload));
 	if (x->props.smark.v | x->props.smark.m) {

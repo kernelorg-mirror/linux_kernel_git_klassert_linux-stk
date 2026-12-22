@@ -31,6 +31,8 @@
 
 #ifdef CONFIG_XFRM_STATISTICS
 #include <net/snmp.h>
+
+struct crypto_aead;
 #endif
 
 #define XFRM_PROTO_EESP		49
@@ -211,6 +213,9 @@ struct xfrm_sub_state {
 	__u16			id;
 	bool			replay_esn_valid;
 
+	/* Keyed AEAD for this Sub SA, used with an EESP SSKDF */
+	struct crypto_aead	*aead;
+
 	/* Last used time */
 	time64_t		lastused;
 
@@ -371,6 +376,7 @@ struct xfrm_state {
 	u32			replay_maxdiff;
 
 	struct xfrm_subsa_info	subsa;
+	struct xfrm_eesp_sskdf	sskdf;
 
 	/* Legacy and non IPsec stuff goes here. */
 

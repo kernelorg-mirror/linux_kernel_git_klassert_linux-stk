@@ -114,9 +114,11 @@ config XFRM_EESP
 	select CRYPTO_CBC
 	select CRYPTO_ECHAINIV
 	select CRYPTO_GCM
+	select CRYPTO_HKDF
 	select CRYPTO_HMAC
 	select CRYPTO_SEQIV
 	select CRYPTO_SHA256
+	select CRYPTO_SHA512
 
 config XFRM_IPCOMP
 	tristate

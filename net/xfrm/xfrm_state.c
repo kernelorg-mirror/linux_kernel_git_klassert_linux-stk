@@ -27,6 +27,7 @@
 #include <linux/slab.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
+#include <net/eesp.h>
 
 #include <crypto/aead.h>
 
@@ -642,6 +643,20 @@ static void xfrm_state_gc_destroy(struct xfrm_state *x)
 		}
 	}
 	rcu_read_unlock();
+	{
+		struct xfrm_sub_state *sx;
+		struct xfrm_sub_state_rcu *rsx =
+			rcu_dereference_protected(x->rsx, 1);
+		unsigned int i;
+
+		if (rsx) {
+			sx = rsx->sx;
+			for (i = 0; i < rsx->count; i++) {
+				eesp_sub_state_destroy(sx);
+				sx = (void *)sx + rsx->stride;
+			}
+		}
+	}
 	xfrm_dev_state_free(x);
 	security_xfrm_state_free(x);
 	xfrm_sub_state_free(x, x->id.proto);
@@ -849,6 +864,7 @@ static int __xfrm_sub_state_alloc(struct xfrm_state *x, __u8 proto,
 	struct xfrm_sub_state *sx;
 	unsigned int klen = sizeof(*up), ulen = 0;
 	unsigned int i, count = 1, stride;
+	int err;
 
 	if (rta) {
 		up = nla_data(rta);
@@ -887,6 +903,16 @@ static int __xfrm_sub_state_alloc(struct xfrm_state *x, __u8 proto,
 		}
 	}
 
+	if (proto == IPPROTO_EESP) {
+		for (i = 0; i < count; i++) {
+			struct xfrm_sub_state *sxi = (void *)sx + i * stride;
+
+			err = eesp_sub_state_init(x, sxi);
+			if (err)
+				goto err_free_keys;
+		}
+	}
+
 	rsx->sx = sx;
 	rsx->count = count;
 	rsx->stride = stride;
@@ -896,6 +922,16 @@ static int __xfrm_sub_state_alloc(struct xfrm_state *x, __u8 proto,
 	rcu_assign_pointer(x->rsx, rsx);
 
 	return 0;
+
+err_free_keys:
+	for (i = 0; i < count; i++) {
+		struct xfrm_sub_state *sxi = (void *)sx + i * stride;
+
+		eesp_sub_state_destroy(sxi);
+	}
+	kvfree(sx);
+	kfree(rsx);
+	return err;
 }
 
 int xfrm_sub_state_alloc(struct xfrm_state *x, __u8 proto, struct nlattr *rta)

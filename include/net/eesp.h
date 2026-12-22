@@ -8,6 +8,8 @@
 #include <uapi/linux/ip.h>
 
 struct xfrm_state;
+struct xfrm_sub_state;
+struct crypto_aead;
 
 /* EESP uses an IV of 8 bytes. */
 #define EESP_IV_SIZE	8
@@ -29,6 +31,7 @@ struct eesp_info {
 	__u8	proto;
 	bool	inplace;
 	u16	session_id;
+	struct crypto_aead *aead;
 };
 
 #if IS_ENABLED(CONFIG_XFRM_EESP)
@@ -81,5 +84,18 @@ int eesp_init_aead(struct xfrm_state *x, struct netlink_ext_ack *extack);
 void eesp_destroy(struct xfrm_state *x);
 int eesp_input(struct xfrm_state *x, struct sk_buff *skb);
 int eesp_output(struct xfrm_state *x, struct sk_buff *skb);
+
+#if IS_ENABLED(CONFIG_XFRM_EESP)
+int eesp_sub_state_init(struct xfrm_state *x, struct xfrm_sub_state *sx);
+void eesp_sub_state_destroy(struct xfrm_sub_state *sx);
+#else
+static inline int eesp_sub_state_init(struct xfrm_state *x,
+				      struct xfrm_sub_state *sx)
+{
+	return 0;
+}
+
+static inline void eesp_sub_state_destroy(struct xfrm_sub_state *sx) { }
+#endif
 
 #endif
