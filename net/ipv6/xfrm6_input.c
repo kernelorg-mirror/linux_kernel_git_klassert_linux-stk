@@ -16,6 +16,7 @@
 #include <linux/netfilter_ipv6.h>
 #include <net/ipv6.h>
 #include <net/xfrm.h>
+#include <net/eesp.h>
 #include <net/protocol.h>
 #include <net/gro.h>
 
@@ -163,7 +164,7 @@ int xfrm6_udp_encap_rcv(struct sock *sk, struct sk_buff *skb)
 
 	ret = __xfrm6_udp_encap_rcv(sk, skb, true);
 	if (!ret)
-		return xfrm6_rcv_encap(skb, IPPROTO_ESP, 0,
+		return xfrm6_rcv_encap(skb, eesp_udp_encap_proto(skb), 0,
 				       udp_sk(sk)->encap_type);
 
 	if (ret < 0) {

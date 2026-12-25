@@ -4,6 +4,7 @@
 
 #include <linux/byteorder/generic.h>
 #include <linux/kconfig.h>
+#include <linux/in.h>
 #include <linux/skbuff.h>
 #include <uapi/linux/ip.h>
 
@@ -17,6 +18,18 @@ struct crypto_aead;
 static inline struct ip_eesp_hdr *ip_eesp_hdr(const struct sk_buff *skb)
 {
 	return (struct ip_eesp_hdr *)skb_transport_header(skb);
+}
+
+static inline u8 eesp_udp_encap_proto(const struct sk_buff *skb)
+{
+	return (skb_transport_header(skb)[0] & IP_EESP_FLAG_ESP) ?
+		IPPROTO_EESP : IPPROTO_ESP;
+}
+
+static inline __be16 eesp_encap_sport(__be16 sport, u16 session_id)
+{
+	/* The caller validated that the port range does not wrap. */
+	return cpu_to_be16(be16_to_cpu(sport) + session_id);
 }
 
 struct eesp_info {

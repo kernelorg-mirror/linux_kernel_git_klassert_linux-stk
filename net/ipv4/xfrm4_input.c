@@ -17,6 +17,7 @@
 #include <linux/netfilter_ipv4.h>
 #include <net/ip.h>
 #include <net/xfrm.h>
+#include <net/eesp.h>
 #include <net/protocol.h>
 #include <net/gro.h>
 
@@ -165,7 +166,7 @@ int xfrm4_udp_encap_rcv(struct sock *sk, struct sk_buff *skb)
 
 	ret = __xfrm4_udp_encap_rcv(sk, skb, true);
 	if (!ret)
-		return xfrm4_rcv_encap(skb, IPPROTO_ESP, 0,
+		return xfrm4_rcv_encap(skb, eesp_udp_encap_proto(skb), 0,
 				       udp_sk(sk)->encap_type);
 
 	if (ret < 0) {

@@ -349,6 +349,8 @@ static int eesp_output_encap(struct xfrm_state *x, struct sk_buff *skb,
 	switch (encap_type) {
 	default:
 	case UDP_ENCAP_ESPINUDP:
+		if (x->subsa.max && eesp->session_id)
+			sport = eesp_encap_sport(sport, eesp->session_id);
 		eesph = eesp_output_udp_encap(x, skb, encap_type, eesp, sport, dport);
 		break;
 	case TCP_ENCAP_ESPINTCP:

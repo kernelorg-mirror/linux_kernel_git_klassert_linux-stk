@@ -82,7 +82,7 @@ static int eesp6_input_encap(struct sk_buff *skb, struct xfrm_state *x)
 	int hdr_len = skb_network_header_len(skb);
 	struct xfrm_encap_tmpl *encap = x->encap;
 	u8 nexthdr = ip6h->nexthdr;
-	__be16 frag_off, source;
+	__be16 frag_off, source, expected;
 	struct udphdr *uh;
 	struct tcphdr *th;
 	int err = 0;
@@ -110,6 +110,14 @@ static int eesp6_input_encap(struct sk_buff *skb, struct xfrm_state *x)
 		goto out;
 	}
 
+	expected = encap->encap_sport;
+	if (x->encap->encap_type == UDP_ENCAP_ESPINUDP && x->subsa.max) {
+		u16 session_id = eesp_parse_session_id(skb);
+
+		if (session_id)
+			expected = eesp_encap_sport(encap->encap_sport, session_id);
+	}
+
 	/*
 	 * 1) if the NAT-T peer's IP or port changed then
 	 *    advertise the change to the keying daemon.
@@ -117,7 +125,7 @@ static int eesp6_input_encap(struct sk_buff *skb, struct xfrm_state *x)
 	 *    SRC ports.
 	 */
 	if (!ipv6_addr_equal(&ip6h->saddr, &x->props.saddr.in6) ||
-	    source != encap->encap_sport) {
+	    source != expected) {
 		xfrm_address_t ipaddr;
 
 		memcpy(&ipaddr.a6, &ip6h->saddr.s6_addr, sizeof(ipaddr.a6));
@@ -232,6 +240,15 @@ static int eesp6_init_state(struct xfrm_state *x, struct netlink_ext_ack *extack
 			x->props.header_len += 2;
 			break;
 #endif
+		}
+
+		if (encap->encap_type == UDP_ENCAP_ESPINUDP &&
+		    x->subsa.max &&
+		    ntohs(encap->encap_sport) + x->subsa.max - 1 > U16_MAX) {
+			NL_SET_ERR_MSG(extack,
+				       "EESP UDP encapsulation source port range overflow");
+			err = -EINVAL;
+			goto error;
 		}
 	}
 
