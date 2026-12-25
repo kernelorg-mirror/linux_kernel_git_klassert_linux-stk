@@ -117,6 +117,19 @@ config INET6_EESP
 
 	  If unsure, say Y.
 
+config INET6_EESP_OFFLOAD
+	tristate "IPv6: EESP transformation offload"
+	depends on INET6_EESP
+	select XFRM_OFFLOAD
+	default n
+	help
+	  Support for EESP transformation offload. This makes sense
+	  only if this system really does IPsec and want to do it
+	  with high throughput. A typical desktop system does not
+	  need it, even if it does IPsec.
+
+	  If unsure, say N.
+
 
 config INET6_IPCOMP
 	tristate "IPv6: IPComp transformation"
