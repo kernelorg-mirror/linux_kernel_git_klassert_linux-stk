@@ -3619,7 +3619,8 @@ u32 xfrm_state_mtu(struct xfrm_state *x, int mtu)
 	u32 overhead, payload_mtu;
 
 	if (x->km.state != XFRM_STATE_VALID ||
-	    !type || type->proto != IPPROTO_ESP) {
+	    !type || (type->proto != IPPROTO_ESP &&
+		      type->proto != IPPROTO_EESP)) {
 		if (mtu <= x->props.header_len)
 			return 1;
 		return mtu - x->props.header_len;
