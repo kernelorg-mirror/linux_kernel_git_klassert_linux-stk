@@ -184,6 +184,7 @@ struct sk_buff *xfrm6_gro_udp_encap_rcv(struct sock *sk, struct list_head *head,
 	int len, dlen;
 	__u8 *udpdata;
 	__be32 *udpdata32;
+	u8 proto;
 
 	if (skb->protocol == htons(ETH_P_IP))
 		return xfrm4_gro_udp_encap_rcv(sk, head, skb);
@@ -195,17 +196,19 @@ struct sk_buff *xfrm6_gro_udp_encap_rcv(struct sock *sk, struct list_head *head,
 	if (unlikely(!udpdata))
 		return NULL;
 
-	rcu_read_lock();
-	ops = rcu_dereference(inet6_offloads[IPPROTO_ESP]);
-	if (!ops || !ops->callbacks.gro_receive)
-		goto out;
-
 	/* check if it is a keepalive or IKE packet */
 	if (len <= sizeof(struct ip_esp_hdr) || udpdata32[0] == 0)
 		goto out;
 
-	/* set the transport header to ESP */
+	/* set the transport header to the ESP/EESP header */
 	skb_set_transport_header(skb, offset);
+
+	proto = eesp_udp_encap_proto(skb);
+
+	rcu_read_lock();
+	ops = rcu_dereference(inet6_offloads[proto]);
+	if (!ops || !ops->callbacks.gro_receive)
+		goto out_unlock;
 
 	NAPI_GRO_CB(skb)->proto = IPPROTO_UDP;
 
@@ -214,8 +217,9 @@ struct sk_buff *xfrm6_gro_udp_encap_rcv(struct sock *sk, struct list_head *head,
 
 	return pp;
 
-out:
+out_unlock:
 	rcu_read_unlock();
+out:
 	NAPI_GRO_CB(skb)->same_flow = 0;
 	NAPI_GRO_CB(skb)->flush = 1;
 
