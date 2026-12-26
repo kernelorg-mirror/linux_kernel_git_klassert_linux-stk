@@ -708,11 +708,16 @@ static inline int eesp_remove_trailer(struct sk_buff *skb)
 			inner_len = ntohs(iph->tot_len);
 			nexthdr = IPPROTO_IPIP;
 		} else if (version == 6) {
-			const struct ipv6hdr *ip6h = (void *)ipv;
+			const struct ipv6hdr *ip6h;
 
 			if (elen - alen < sizeof(*ip6h))
 				return -EINVAL;
 
+			if (!pskb_may_pull(skb, hlen + sizeof(*ip6h)))
+				return -EINVAL;
+
+			eesph = ip_eesp_hdr(skb);
+			ip6h = (void *)eesph + hlen;
 			inner_len = ntohs(ip6h->payload_len) + sizeof(*ip6h);
 			nexthdr = IPPROTO_IPV6;
 		} else {
@@ -861,6 +866,14 @@ int eesp_input(struct xfrm_state *x, struct sk_buff *skb)
 	if (!pskb_may_pull(skb, hlen +
 			   (x->props.mode == XFRM_MODE_TUNNEL ? 0 :
 			    sizeof(struct ip_eesp_pyld_hdr))))
+		goto out;
+
+	/* The optimized tunnel format is parsed from the inner header.  Pull
+	 * at least an IPv4 header so it is linear when we look at it after
+	 * the decryption.  The IPv6 case is pulled in eesp_remove_trailer().
+	 */
+	if (x->props.mode == XFRM_MODE_TUNNEL &&
+	    !pskb_may_pull(skb, hlen + sizeof(struct iphdr)))
 		goto out;
 
 	/*
