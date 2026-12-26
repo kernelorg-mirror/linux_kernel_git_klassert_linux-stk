@@ -400,6 +400,10 @@ int xfrm_register_type_offload(const struct xfrm_type_offload *type,
 		WARN_ON(afinfo->type_offload_esp);
 		afinfo->type_offload_esp = type;
 		break;
+	case IPPROTO_EESP:
+		WARN_ON(afinfo->type_offload_eesp);
+		afinfo->type_offload_eesp = type;
+		break;
 	default:
 		WARN_ON(1);
 		err = -EPROTONOSUPPORT;
@@ -424,6 +428,10 @@ void xfrm_unregister_type_offload(const struct xfrm_type_offload *type,
 		WARN_ON(afinfo->type_offload_esp != type);
 		afinfo->type_offload_esp = NULL;
 		break;
+	case IPPROTO_EESP:
+		WARN_ON(afinfo->type_offload_eesp != type);
+		afinfo->type_offload_eesp = NULL;
+		break;
 	default:
 		WARN_ON(1);
 		break;
@@ -445,6 +453,9 @@ retry:
 	switch (x->id.proto) {
 	case IPPROTO_ESP:
 		type = afinfo->type_offload_esp;
+		break;
+	case IPPROTO_EESP:
+		type = afinfo->type_offload_eesp;
 		break;
 	default:
 		break;

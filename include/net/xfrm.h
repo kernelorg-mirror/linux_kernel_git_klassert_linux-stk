@@ -489,6 +489,7 @@ struct xfrm_state_afinfo {
 	u8				proto;
 
 	const struct xfrm_type_offload *type_offload_esp;
+	const struct xfrm_type_offload *type_offload_eesp;
 
 	const struct xfrm_type		*type_eesp;
 	const struct xfrm_type		*type_esp;

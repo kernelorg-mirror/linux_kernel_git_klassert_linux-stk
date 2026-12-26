@@ -55,8 +55,7 @@ static const struct eesp_sskdf_params *eesp_sskdf_get_params(u8 algo)
 	return &eesp_sskdf_params[algo];
 }
 
-static struct crypto_aead *eesp_sub_state_aead(struct xfrm_state *x,
-					       u16 session_id)
+struct crypto_aead *eesp_sub_state_aead(struct xfrm_state *x, u16 session_id)
 {
 	struct crypto_aead *aead;
 	struct xfrm_sub_state *sx;
@@ -71,6 +70,7 @@ static struct crypto_aead *eesp_sub_state_aead(struct xfrm_state *x,
 
 	return aead;
 }
+EXPORT_SYMBOL_GPL(eesp_sub_state_aead);
 
 /*
  * Allocate an AEAD request structure with extra space for SG and IV.

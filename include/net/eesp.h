@@ -97,6 +97,7 @@ int eesp_init_aead(struct xfrm_state *x, struct netlink_ext_ack *extack);
 void eesp_destroy(struct xfrm_state *x);
 int eesp_input(struct xfrm_state *x, struct sk_buff *skb);
 int eesp_output(struct xfrm_state *x, struct sk_buff *skb);
+struct crypto_aead *eesp_sub_state_aead(struct xfrm_state *x, u16 session_id);
 
 #if IS_ENABLED(CONFIG_XFRM_EESP)
 int eesp_sub_state_init(struct xfrm_state *x, struct xfrm_sub_state *sx);
